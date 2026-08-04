@@ -1,0 +1,146 @@
+/* ═══ Annotated Paragraph — note icon + emoji badges ═══ */
+
+.paraWrap {
+  position: relative;
+}
+
+.paraContent {
+  position: relative;
+}
+
+/* Note icon — floats to the right of paragraph, visible on hover/focus */
+.noteIcon {
+  position: absolute;
+  top: 0.125rem;
+  right: -1.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--pm-radius-sm);
+  color: var(--pm-color-text-muted);
+  opacity: 0;
+  transition: opacity var(--pm-transition-fast);
+}
+
+/* Show on paragraph hover or when focused */
+.paraWrap:hover .noteIcon,
+.noteIcon:focus-visible {
+  opacity: 0.6;
+}
+
+.noteIcon:hover {
+  opacity: 1;
+}
+
+/* Always visible when annotation exists */
+.noteIconActive {
+  opacity: 0.7;
+  color: var(--pm-color-accent);
+}
+
+.noteIcon:focus-visible {
+  outline: 2px solid var(--pm-color-accent);
+  outline-offset: 2px;
+  opacity: 1;
+}
+
+/* Annotation footer containing emojis and note */
+.annotationFooter {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-top: -0.5rem;
+  margin-bottom: 0.75rem;
+  padding-left: 0.25rem;
+}
+
+/* Emoji badges */
+.emojiBadges {
+  display: flex;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.emojiBadge {
+  font-size: 0.875rem;
+  line-height: 1;
+  padding: 0.25rem 0.375rem;
+  background: var(--pm-color-bg-secondary);
+  border: 1px solid rgba(var(--pm-color-border-rgb), 0.3);
+  border-radius: var(--pm-radius-sm);
+  user-select: none;
+  box-shadow: var(--pm-shadow-sm);
+}
+
+/* Inline Note Card (Hover Expandable) */
+.inlineNoteCard {
+  max-width: 250px;
+  max-height: 26px; /* Collapsed state */
+  overflow: hidden;
+  background: var(--pm-color-bg-secondary);
+  border: 1px solid rgba(var(--pm-color-border-rgb), 0.4);
+  border-left: 3px solid var(--pm-color-accent);
+  border-radius: var(--pm-radius-sm);
+  padding: 0.25rem 0.75rem;
+  font-family: var(--pm-font-body);
+  font-size: 0.85rem;
+  line-height: 1.2;
+  color: var(--pm-color-text-muted);
+  box-shadow: var(--pm-shadow-sm);
+  transition: all 0.3s cubic-bezier(0.2, 0, 0, 1);
+  cursor: default;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.inlineNoteCard:hover {
+  max-height: 300px;
+  max-width: 400px;
+  white-space: pre-wrap;
+  background: rgba(var(--pm-color-surface-rgb), 0.95);
+  backdrop-filter: blur(12px);
+  color: var(--pm-color-text-primary);
+  box-shadow: var(--pm-shadow-lg);
+  border-color: var(--pm-color-border);
+  position: relative;
+  z-index: 20;
+}
+
+/* Annotation drawer positioning — fixed centered modal for all screen sizes */
+.drawerBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--pm-z-modal);
+  background: var(--pm-color-overlay);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: fadeIn 150ms ease-out;
+}
+
+.drawerPosition {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: calc(var(--pm-z-modal) + 1);
+  width: min(440px, calc(100vw - 2rem));
+  max-height: calc(100vh - 4rem);
+  overflow-y: auto;
+  animation: modalScale 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes modalScale {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(0.96); }
+  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawerPosition, .drawerBackdrop { animation: none; }
+}

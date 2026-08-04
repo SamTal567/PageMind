@@ -1,0 +1,318 @@
+.deck {
+  padding: 1.5rem;
+}
+
+.title {
+  font-family: var(--pm-font-display);
+  font-size: var(--pm-font-size-xl);
+  font-weight: 400;
+  color: var(--pm-color-text-primary);
+  margin-bottom: 1.5rem;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 1rem;
+}
+
+.card {
+  height: 160px;
+  position: relative;
+  cursor: pointer;
+  border-radius: var(--pm-radius-md);
+  border: 1px solid var(--pm-color-border);
+  perspective: 800px;
+  transition: box-shadow var(--pm-transition-fast);
+}
+
+.card:hover {
+  box-shadow: var(--pm-shadow-md);
+}
+
+.front,
+.back {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  border-radius: var(--pm-radius-md);
+  transition: transform 0.5s ease;
+}
+
+.front {
+  background: var(--pm-color-bg-secondary);
+}
+
+.back {
+  background: var(--pm-color-surface);
+  transform: rotateY(180deg);
+}
+
+.flipped .front {
+  transform: rotateY(-180deg);
+}
+
+.flipped .back {
+  transform: rotateY(0deg);
+}
+
+.deckHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.25rem;
+}
+
+.deckCount {
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-xs);
+  color: var(--pm-color-text-muted);
+}
+
+.quizBtn {
+  padding: 0.4rem 1rem;
+  background: var(--pm-color-accent);
+  color: var(--pm-color-bg);
+  border-radius: var(--pm-radius-md);
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity var(--pm-transition-fast);
+}
+
+.quizBtn:hover {
+  opacity: 0.85;
+}
+
+.quizBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ─── Quiz view ────────────────────────────────────────────────────────── */
+.quizHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.25rem;
+}
+
+.quizCount {
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-xs);
+  color: var(--pm-color-text-muted);
+  font-weight: 600;
+}
+
+.quizCloseBtn {
+  font-size: 1rem;
+  color: var(--pm-color-text-muted);
+  padding: 0.25rem;
+}
+
+.quizQuestion {
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-base);
+  font-weight: 500;
+  color: var(--pm-color-text-primary);
+  line-height: 1.5;
+  margin-bottom: 1rem;
+}
+
+.quizOptions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.quizOption {
+  padding: 0.625rem 1rem;
+  background: var(--pm-color-bg-secondary);
+  border: 1.5px solid var(--pm-color-border);
+  border-radius: var(--pm-radius-md);
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-sm);
+  color: var(--pm-color-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--pm-transition-fast), background var(--pm-transition-fast);
+}
+
+.quizOption:hover:not(:disabled) {
+  border-color: var(--pm-color-accent);
+}
+
+.quizOptionCorrect {
+  border-color: #2E8B57;
+  background: rgba(72, 187, 120, 0.12);
+}
+
+.quizOptionWrong {
+  border-color: #C2507A;
+  background: rgba(237, 100, 166, 0.12);
+}
+
+.quizDone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 3rem 2rem;
+  text-align: center;
+}
+
+.quizDoneTitle {
+  font-family: var(--pm-font-display);
+  font-size: var(--pm-font-size-xl);
+  font-weight: 400;
+  color: var(--pm-color-text-primary);
+}
+
+.quizDoneText {
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-sm);
+  color: var(--pm-color-text-muted);
+}
+
+.word {
+  font-family: var(--pm-font-display);
+  font-size: 28px;
+  font-weight: 400;
+  color: var(--pm-color-text-primary);
+}
+
+.pos {
+  font-size: var(--pm-font-size-xs);
+  color: var(--pm-color-text-muted);
+  margin-top: 0.25rem;
+  font-style: italic;
+}
+
+.definition {
+  font-size: var(--pm-font-size-sm);
+  color: var(--pm-color-text-primary);
+  line-height: 1.5;
+  text-align: center;
+}
+
+.sentence {
+  font-size: var(--pm-font-size-xs);
+  color: var(--pm-color-text-muted);
+  font-style: italic;
+  margin-top: 0.5rem;
+  text-align: center;
+  line-height: 1.4;
+}
+
+/* ─── FSRS Spaced Repetition Rating Buttons ─────────────────────────────── */
+.cardBackContent {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  height: 100%;
+  width: 100%;
+}
+
+.fsrsBar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  width: 100%;
+  margin-top: 0.5rem;
+}
+
+.fsrsBtn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 2px;
+  border-radius: 6px;
+  border: 1px solid var(--pm-color-border);
+  background: var(--pm-color-bg-secondary);
+  font-family: var(--pm-font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  line-height: 1.2;
+}
+
+.fsrsBtnAgain {
+  color: #E53E3E;
+}
+.fsrsBtnAgain:hover {
+  background: rgba(229, 62, 62, 0.12);
+  border-color: #E53E3E;
+}
+
+.fsrsBtnHard {
+  color: #DD6B20;
+}
+.fsrsBtnHard:hover {
+  background: rgba(221, 107, 32, 0.12);
+  border-color: #DD6B20;
+}
+
+.fsrsBtnGood {
+  color: #38A169;
+}
+.fsrsBtnGood:hover {
+  background: rgba(56, 161, 105, 0.12);
+  border-color: #38A169;
+}
+
+.fsrsBtnEasy {
+  color: #3182CE;
+}
+.fsrsBtnEasy:hover {
+  background: rgba(49, 130, 206, 0.12);
+  border-color: #3182CE;
+}
+
+.dueBadge {
+  font-family: var(--pm-font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--pm-color-bg-secondary);
+  color: var(--pm-color-text-muted);
+  margin-top: 0.25rem;
+}
+
+.dueBadgeActive {
+  background: rgba(229, 62, 62, 0.15);
+  color: #E53E3E;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 3rem 2rem;
+  text-align: center;
+  color: var(--pm-color-text-secondary);
+  font-family: var(--pm-font-body);
+}
+
+.hint {
+  font-size: var(--pm-font-size-sm);
+  color: var(--pm-color-text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .front, .back {
+    transition: none;
+  }
+}

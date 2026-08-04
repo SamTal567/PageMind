@@ -1,0 +1,158 @@
+/* ─── Floating Pill Footer ─── */
+
+.barWrap {
+  position: absolute;
+  bottom: 1.5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 200;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.barHidden {
+  opacity: 0;
+  transform: translateX(-50%) translateY(16px);
+  pointer-events: none;
+}
+
+/* The pill itself */
+.pill {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 1.1rem;
+  border-radius: 999px;
+  background: var(--pm-color-bg);
+  border: 1px solid var(--pm-color-border);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.06),
+    0 8px 24px rgba(0, 0, 0, 0.08);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  white-space: nowrap;
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+  cursor: default;
+}
+
+[data-theme="dark"] .pill {
+  background: rgba(30, 30, 30, 0.92);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.3),
+    0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.pill:hover {
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.1),
+    0 12px 36px rgba(0, 0, 0, 0.12);
+  transform: translateY(-2px);
+}
+
+[data-theme="dark"] .pill:hover {
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.5),
+    0 12px 36px rgba(0, 0, 0, 0.7);
+}
+
+/* Chapter info */
+.chapInfo {
+  font-family: var(--pm-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pm-color-text-muted);
+  letter-spacing: 0.03em;
+}
+
+/* Thin vertical divider */
+.divider {
+  width: 1px;
+  height: 16px;
+  background: var(--pm-color-border);
+  border-radius: 1px;
+  margin: 0 0.25rem;
+  flex-shrink: 0;
+}
+
+/* Font size buttons */
+.iconBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 7px;
+  border-radius: 8px;
+  font-family: var(--pm-font-display);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--pm-color-text-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+  line-height: 1;
+  user-select: none;
+}
+
+.iconBtn sup {
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.iconBtn:hover:not(:disabled) {
+  background: var(--pm-color-bg-secondary);
+  color: var(--pm-color-text-primary);
+  transform: scale(1.1);
+}
+
+.iconBtn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.iconBtn:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+.fontSizeLabel {
+  font-family: var(--pm-font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pm-color-text-muted);
+  min-width: 30px;
+  text-align: center;
+}
+
+/* Reading time */
+.timeLeft {
+  font-family: var(--pm-font-sans);
+  font-size: 12px;
+  color: var(--pm-color-text-muted);
+}
+
+/* RSVP pill button */
+.rsvpBtn {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: var(--pm-color-text-primary);
+  color: var(--pm-color-bg);
+  font-family: var(--pm-font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border: none;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.rsvpBtn:hover {
+  background: var(--pm-color-accent);
+  transform: scale(1.05);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.2);
+}
+
+.rsvpBtn:active {
+  transform: scale(0.98);
+}

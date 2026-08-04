@@ -1,0 +1,131 @@
+"""
+PageMind — Gemini AI Provider Adapter.
+
+Uses google-genai SDK for:
+  Text: gemini-2.0-flash
+  Image: gemini-2.0-flash-preview-image-generation (native image gen)
+"""
+from __future__ import annotations
+import base64
+import json
+import logging
+import os
+import re
+from pathlib import Path
+
+from google import genai
+from google.genai import types as genai_types
+
+from ai_provider import BaseAIProvider
+
+log = logging.getLogger(__name__)
+
+
+def _extract_json(raw: str) -> dict | list:
+    """Robustly extract JSON from Gemini's response, stripping markdown fences."""
+    if not raw:
+        raise ValueError("Empty response from Gemini")
+    text = raw.strip()
+    text = re.sub(r"^```(?:json)?\s*\n?", "", text)
+    text = re.sub(r"\n?\s*```$", "", text)
+    return json.loads(text)
+
+
+class GeminiProvider(BaseAIProvider):
+    def __init__(self, api_key: str | None = None,
+                 text_model: str = "gemini-2.0-flash",
+                 image_model: str = "gemini-2.0-flash-preview-image-generation"):
+        key = api_key or os.environ.get("GEMINI_API_KEY", "")
+        self._client = genai.Client(api_key=key)
+        self._text_model = text_model
+        self._image_model = image_model
+
+    async def generate_text(self, prompt: str, system: str = "") -> str:
+        config = genai_types.GenerateContentConfig(system_instruction=system) if system else None
+        response = await self._client.aio.models.generate_content(
+            model=self._text_model, contents=prompt, config=config,
+        )
+        if not response.text:
+            raise RuntimeError("Gemini returned empty response")
+        return response.text.strip()
+
+    async def generate_json(self, prompt: str, system: str = "") -> dict | list:
+        config = genai_types.GenerateContentConfig(
+            system_instruction=system if system else None,
+            response_mime_type="application/json",
+            safety_settings=[
+                genai_types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_NONE"),
+                genai_types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
+                genai_types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_NONE"),
+                genai_types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_NONE"),
+            ]
+        )
+        response = await self._client.aio.models.generate_content(
+            model=self._text_model, contents=prompt, config=config,
+        )
+        try:
+            text = response.text
+        except ValueError:
+            raise RuntimeError("Gemini response was blocked by safety settings")
+            
+        if not text:
+            raise RuntimeError("Gemini returned empty response")
+        return _extract_json(text)
+
+    async def generate_image(self, prompt: str, output_path: str) -> str:
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=self._image_model,
+                contents=f"Generate this image: {prompt}",
+                config=genai_types.GenerateContentConfig(
+                    response_modalities=["IMAGE", "TEXT"],
+                ),
+            )
+        except Exception as e:
+            log.error("Gemini image generation failed: %s", e)
+            raise RuntimeError(f"Image generation failed: {e}")
+
+        image_bytes = None
+        if response.candidates and response.candidates[0].content and response.candidates[0].content.parts:
+            for part in response.candidates[0].content.parts:
+                if hasattr(part, 'inline_data') and part.inline_data and \
+                   part.inline_data.mime_type and part.inline_data.mime_type.startswith("image/"):
+                    image_bytes = part.inline_data.data
+                    break
+
+        if not image_bytes:
+            raise RuntimeError("Gemini did not return an image")
+
+        if isinstance(image_bytes, str):
+            image_bytes = base64.b64decode(image_bytes)
+
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "wb") as f:
+            f.write(image_bytes)
+        return output_path
+
+    async def generate_embedding(self, text: str) -> list[float]:
+        # Gemini embedding API
+        response = await self._client.aio.models.embed_content(
+            model="text-embedding-004",
+            contents=text,
+        )
+        return list(response.embeddings[0].values)
+
+    async def chat(self, messages: list[dict], system: str = "") -> str:
+        contents = []
+        for m in messages:
+            role = "model" if m["role"] == "assistant" else m["role"]
+            contents.append(
+                genai_types.Content(
+                    role=role,
+                    parts=[genai_types.Part(text=m["content"])],
+                )
+            )
+        config = genai_types.GenerateContentConfig(system_instruction=system) if system else None
+        response = await self._client.aio.models.generate_content(
+            model=self._text_model, contents=contents, config=config,
+        )
+        if not response.text:
+            raise RuntimeError("Empty response from Gemini chat")
+        return response.text.strip()

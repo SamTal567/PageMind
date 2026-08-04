@@ -1,0 +1,5 @@
+{
+  "autoReadSkills": true,
+  "skillsPath": ".claude/skills",
+  "defaultModel": "claude-sonnet-4-5"
+}

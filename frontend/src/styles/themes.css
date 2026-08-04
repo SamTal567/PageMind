@@ -1,0 +1,164 @@
+/* PageMind — Theme CSS Variables
+   Three themes: light | dark | sepia
+   All components MUST use these variables — never hardcode hex values.
+   Variable naming: --pm-{category}-{property}
+*/
+
+/* ─── Light Theme (default) ─────────────────────────────────────────────────── */
+[data-theme="light"],
+:root {
+  /* Backgrounds */
+  --pm-color-bg:              #FAF9F6;
+  --pm-color-bg-secondary:    #F3F2EE;
+  --pm-color-bg-tertiary:     #ECEAE4;
+
+  /* Text */
+  --pm-color-text-primary:    #1A1917;
+  --pm-color-text-secondary:  #33312B;
+  --pm-color-text-muted:      #5E5B52;
+
+  /* Accent */
+  --pm-color-accent:          #7C5C3E;
+
+  /* Border */
+  --pm-color-border:          #D8D5CC;
+
+  /* Highlights */
+  --pm-color-highlight-yellow: rgba(255, 214, 0, 0.35);
+  --pm-color-highlight-green:  rgba(72, 187, 120, 0.30);
+  --pm-color-highlight-pink:   rgba(237, 100, 166, 0.28);
+
+  /* Overlay / surface for modals, tooltips */
+  --pm-color-overlay:         rgba(26, 25, 23, 0.45);
+  --pm-color-surface:         #FFFFFF;
+
+  /* Raw RGB triplets for backdrop-filter compositing */
+  --pm-color-bg-rgb:          250, 249, 246;
+  --pm-color-border-rgb:      216, 213, 204;
+  --pm-color-surface-rgb:     255, 255, 255;
+}
+
+/* ─── Dark Theme ─────────────────────────────────────────────────────────────── */
+[data-theme="dark"] {
+  /* Backgrounds */
+  --pm-color-bg:              #0F0F0F;
+  --pm-color-bg-secondary:    #1A1A1A;
+  --pm-color-bg-tertiary:     #252525;
+
+  /* Text */
+  --pm-color-text-primary:    #F0EDE6;
+  --pm-color-text-secondary:  #CFCAC0;
+  --pm-color-text-muted:      #8F8B82;
+
+  /* Accent */
+  --pm-color-accent:          #C4976A;
+
+  /* Border */
+  --pm-color-border:          #2E2E2E;
+
+  /* Highlights */
+  --pm-color-highlight-yellow: rgba(255, 214, 0, 0.22);
+  --pm-color-highlight-green:  rgba(72, 187, 120, 0.20);
+  --pm-color-highlight-pink:   rgba(237, 100, 166, 0.20);
+
+  /* Overlay / surface */
+  --pm-color-overlay:         rgba(0, 0, 0, 0.65);
+  --pm-color-surface:         #1A1A1A;
+
+  /* Raw RGB triplets */
+  --pm-color-bg-rgb:          15, 15, 15;
+  --pm-color-border-rgb:      46, 46, 46;
+  --pm-color-surface-rgb:     26, 26, 26;
+}
+
+/* ─── Sepia Theme ────────────────────────────────────────────────────────────── */
+[data-theme="sepia"] {
+  /* Backgrounds */
+  --pm-color-bg:              #F5ECD7;
+  --pm-color-bg-secondary:    #EFE3C8;
+  --pm-color-bg-tertiary:     #E6D7B8;
+
+  /* Text */
+  --pm-color-text-primary:    #261C10;
+  --pm-color-text-secondary:  #423220;
+  --pm-color-text-muted:      #68523A;
+
+  /* Accent */
+  --pm-color-accent:          #8B4513;
+
+  /* Border */
+  --pm-color-border:          #C9B99A;
+
+  /* Highlights */
+  --pm-color-highlight-yellow: rgba(180, 120, 0, 0.28);
+  --pm-color-highlight-green:  rgba(60, 140, 80, 0.25);
+  --pm-color-highlight-pink:   rgba(180, 70, 120, 0.24);
+
+  /* Overlay / surface */
+  --pm-color-overlay:         rgba(44, 36, 24, 0.45);
+  --pm-color-surface:         #FAF3E3;
+
+  /* Raw RGB triplets */
+  --pm-color-bg-rgb:          245, 236, 215;
+  --pm-color-border-rgb:      201, 185, 154;
+  --pm-color-surface-rgb:     250, 243, 227;
+}
+
+/* ─── Shared (theme-independent) tokens ─────────────────────────────────────── */
+:root {
+  /* Typography */
+  --pm-font-body:       'Lora', Georgia, 'Times New Roman', serif;
+  --pm-font-display:    'Cormorant Garamond', 'Garamond', 'Book Antiqua', serif;
+  --pm-font-sans:       'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --pm-font-ui:         var(--pm-font-sans);
+  --pm-font-mono:       'JetBrains Mono', 'Fira Code', 'Courier New', monospace;
+
+  /* Font sizes — fluid scale */
+  --pm-font-size-xs:    0.75rem;   /* 12px */
+  --pm-font-size-sm:    0.875rem;  /* 14px */
+  --pm-font-size-base:  1.0625rem; /* 17px — slightly larger for readability */
+  --pm-font-size-md:    1.125rem;  /* 18px */
+  --pm-font-size-lg:    1.25rem;   /* 20px */
+  --pm-font-size-xl:    1.5rem;    /* 24px */
+  --pm-font-size-2xl:   2rem;      /* 32px */
+  --pm-font-size-3xl:   2.5rem;    /* 40px */
+  --pm-font-size-4xl:   3.5rem;    /* 56px */
+
+  /* Line heights */
+  --pm-line-height-tight:  1.25;
+  --pm-line-height-body:   1.75;   /* generous for long-form reading */
+  --pm-line-height-loose:  2.0;
+
+  /* Border radius */
+  --pm-radius-sm:   4px;
+  --pm-radius-md:   8px;
+  --pm-radius-lg:   16px;
+  --pm-radius-xl:   24px;
+  --pm-radius-full: 9999px;
+  --pm-radius-pill: 9999px;
+
+  /* Shadows */
+  --pm-shadow-sm:  0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06);
+  --pm-shadow-md:  0 4px 12px rgba(0,0,0,0.10), 0 2px 4px rgba(0,0,0,0.06);
+  --pm-shadow-lg:  0 10px 32px rgba(0,0,0,0.12), 0 4px 8px rgba(0,0,0,0.08);
+  --pm-shadow-xl:  0 20px 48px rgba(0,0,0,0.16);
+
+  /* Transitions */
+  --pm-transition-fast:   150ms ease;
+  --pm-transition-base:   250ms ease;
+  --pm-transition-slow:   400ms ease;
+
+  /* Layout */
+  --pm-reader-max-width:   68ch;   /* optimal reading line length */
+  --pm-sidebar-width:      340px;
+  --pm-header-height:      56px;
+
+  /* Z-index scale */
+  --pm-z-base:      1;
+  --pm-z-dropdown:  100;
+  --pm-z-overlay:   150;
+  --pm-z-sidebar:   200;
+  --pm-z-modal:     300;
+  --pm-z-toast:     400;
+  --pm-z-rsvp:      500;
+}

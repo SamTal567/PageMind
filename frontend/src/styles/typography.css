@@ -1,0 +1,112 @@
+/* PageMind — Typography
+   Imports Google Fonts and defines typographic scales for the reading app.
+   Body: Lora (serif) — comfortable for long-form reading
+   Display: Cormorant Garamond — elegant, literary character
+*/
+
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,300;1,400;1,500&family=Lora:ital,wght@0,400;0,500;0,600;1,400;1,500&family=JetBrains+Mono:wght@400;500&display=swap');
+
+/* ─── Display headings (book titles, chapter names) ─────────────────────────── */
+.pm-display-1 {
+  font-family: var(--pm-font-display);
+  font-size: var(--pm-font-size-4xl);
+  font-weight: 300;
+  line-height: var(--pm-line-height-tight);
+  letter-spacing: -0.02em;
+}
+
+.pm-display-2 {
+  font-family: var(--pm-font-display);
+  font-size: var(--pm-font-size-3xl);
+  font-weight: 400;
+  line-height: var(--pm-line-height-tight);
+}
+
+.pm-heading-1 {
+  font-family: var(--pm-font-display);
+  font-size: var(--pm-font-size-2xl);
+  font-weight: 500;
+  line-height: var(--pm-line-height-tight);
+}
+
+.pm-heading-2 {
+  font-family: var(--pm-font-display);
+  font-size: var(--pm-font-size-xl);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.pm-heading-3 {
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-lg);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* ─── Body text (reading content) ───────────────────────────────────────────── */
+.pm-body {
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-base);
+  line-height: var(--pm-line-height-body);
+  color: var(--pm-color-text-primary);
+}
+
+.pm-body-sm {
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-sm);
+  line-height: 1.6;
+  color: var(--pm-color-text-secondary);
+}
+
+.pm-caption {
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-xs);
+  line-height: 1.5;
+  color: var(--pm-color-text-muted);
+  letter-spacing: 0.02em;
+}
+
+/* ─── Reader-specific typography ─────────────────────────────────────────────── */
+.pm-reader-text {
+  font-family: var(--pm-font-body);
+  font-size: var(--pm-font-size-base);
+  line-height: var(--pm-line-height-body);
+  color: var(--pm-color-text-primary);
+  max-width: var(--pm-reader-max-width);
+  hyphens: auto;
+  word-break: break-word;
+}
+
+.pm-reader-text p + p {
+  margin-top: 1.2em;
+}
+
+.pm-reader-text p:first-of-type::first-letter {
+  font-family: var(--pm-font-display);
+  font-size: 3.5em;
+  font-weight: 300;
+  float: left;
+  line-height: 0.85;
+  margin-right: 0.08em;
+  margin-top: 0.05em;
+  color: var(--pm-color-accent);
+}
+
+/* ─── RSVP word flash ────────────────────────────────────────────────────────── */
+.pm-rsvp-word {
+  font-family: var(--pm-font-body);
+  font-size: clamp(2rem, 5vw, 4rem);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.01em;
+}
+
+.pm-rsvp-orp {
+  color: var(--pm-color-accent);
+}
+
+/* ─── Code / mono ─────────────────────────────────────────────────────────────── */
+code, kbd, pre {
+  font-family: var(--pm-font-mono);
+  font-size: 0.9em;
+}

@@ -1,0 +1,227 @@
+"""
+PageMind — Pydantic request/response models.
+All models correspond to FastAPI route contracts.
+"""
+from __future__ import annotations
+from typing import Optional, List, Any
+from pydantic import BaseModel, Field
+
+
+# ─── Books ───────────────────────────────────────────────────────────────────
+
+class BookRecord(BaseModel):
+    id: int
+    title: str
+    author: Optional[str] = None
+    cover_url: Optional[str] = None
+    file_path: str
+    added_at: str
+    last_read_at: Optional[str] = None
+    progress_chapter: int = 0
+    progress_para: int = 0
+
+
+class BookUpdate(BaseModel):
+    title: Optional[str] = None
+    author: Optional[str] = None
+
+
+class BookUploadResponse(BaseModel):
+    id: int
+    title: str
+    author: Optional[str] = None
+    cover_url: Optional[str] = None
+    chapters_count: int
+
+
+# ─── Chapters ────────────────────────────────────────────────────────────────
+
+class ChapterRecord(BaseModel):
+    id: int
+    book_id: int
+    number: int
+    title: Optional[str] = None
+    start_page: int
+    word_count: int = 0
+
+
+class ParagraphRecord(BaseModel):
+    index: int
+    para_hash: str
+    text: str
+
+class ChapterTextResponse(BaseModel):
+    chapter_id: int
+    number: int
+    title: Optional[str] = None
+    text_content: str
+    paragraphs: list[ParagraphRecord]
+    word_count: int
+
+
+# ─── Highlights ──────────────────────────────────────────────────────────────
+
+class HighlightCreate(BaseModel):
+    book_id: int
+    chapter_id: Optional[int] = None
+    para_hash: str
+    color: str = Field(..., pattern="^(yellow|green|pink)$")
+    selected_text: str
+    note: Optional[str] = None
+
+
+class HighlightRecord(HighlightCreate):
+    id: int
+    created_at: str
+
+
+# ─── Visualizer ──────────────────────────────────────────────────────────────
+
+class VisualizeRequest(BaseModel):
+    book_id: int
+    selected_text: str
+    mode: str = Field(..., pattern="^(scene|character|mood|abstract)$")
+    para_hash: str
+
+
+class VisualizeResponse(BaseModel):
+    image_url: str
+    prompt: str
+    mode: str
+    para_hash: str
+
+
+# ─── Auto-Suggest Visuals ────────────────────────────────────────────────────
+
+class SuggestVisualsResponse(BaseModel):
+    images: List[dict]  # [{para_index, image_url, prompt}]
+
+
+# ─── Word Deck ────────────────────────────────────────────────────────────────
+
+class WordDefineRequest(BaseModel):
+    book_id: int
+    chapter_id: int
+    word: str
+    sentence: str
+
+
+class WordCard(BaseModel):
+    id: int
+    book_id: int
+    chapter_id: Optional[int] = None
+    word: str
+    definition: str
+    part_of_speech: Optional[str] = None
+    book_sentence: str
+    examples: List[str] = []
+    correct_count: int = 0
+    wrong_count: int = 0
+    due: Optional[str] = None
+    stability: float = 0.0
+    difficulty: float = 0.0
+    elapsed_days: int = 0
+    scheduled_days: int = 0
+    reps: int = 0
+    lapses: int = 0
+    state: int = 0
+
+
+class FsrsUpdateRequest(BaseModel):
+    due: Optional[str] = None
+    stability: float = 0.0
+    difficulty: float = 0.0
+    elapsed_days: int = 0
+    scheduled_days: int = 0
+    reps: int = 0
+    lapses: int = 0
+    state: int = 0
+
+
+# ─── Quiz ─────────────────────────────────────────────────────────────────────
+
+class QuizGenerateRequest(BaseModel):
+    book_id: int
+    chapter_id: int
+
+
+class QuizQuestion(BaseModel):
+    question: str
+    type: str  # 'mcq' | 'fill' | 'context'
+    options: Optional[List[str]] = None
+    answer: str
+
+
+class QuizResponse(BaseModel):
+    questions: List[QuizQuestion]
+
+
+# ─── Slang ───────────────────────────────────────────────────────────────────
+
+class SlangScanRequest(BaseModel):
+    book_id: int
+    chapter_id: int
+
+
+class SlangCard(BaseModel):
+    phrase: str
+    literal_meaning: str
+    actual_meaning: str
+    examples: List[str]  # [text_msg, spoken, semi_formal]
+
+
+class SlangResponse(BaseModel):
+    phrases: List[SlangCard]
+
+
+# ─── Chat ─────────────────────────────────────────────────────────────────────
+
+class ChatRequest(BaseModel):
+    book_id: int
+    session_id: str
+    message: str
+    context: dict = {}
+
+
+class ChatResponse(BaseModel):
+    role: str = "assistant"
+    content: str
+    tool_calls: Optional[List[Any]] = None
+
+
+# ─── Annotations ─────────────────────────────────────────────────────────────
+
+class AnnotationCreate(BaseModel):
+    book_id: int
+    para_hash: str
+    chapter_id: Optional[int] = 1
+    note_text: Optional[str] = None
+    emojis: List[str] = []
+
+
+class AnnotationRecord(AnnotationCreate):
+    id: int
+    created_at: str
+
+
+# ─── Bookmarks ───────────────────────────────────────────────────────────────
+
+class BookmarkCreate(BaseModel):
+    chapter_num: int
+    page_number: int = 0
+    label: Optional[str] = None
+
+
+class BookmarkRecord(BookmarkCreate):
+    id: int
+    book_id: int
+    created_at: str
+
+
+# ─── Metadata ─────────────────────────────────────────────────────────────────
+
+class BookMetadataResponse(BaseModel):
+    cover_url: Optional[str] = None
+    description: Optional[str] = None
+    published_date: Optional[str] = None
+    categories: List[str] = []

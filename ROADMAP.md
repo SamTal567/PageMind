@@ -1,0 +1,195 @@
+# PageMind: PDF-First AI Reading Companion Implementation Plan & Roadmap
+
+## 🎯 Strategy & Resources Overview
+
+PageMind is a **100% Native PDF-First AI Reading Companion**. 
+
+To accelerate development, we are leveraging existing high-quality open-source GitHub projects and maximizing the **GitHub Student Developer Pack** and your **$5 OpenAI API credit**.
+
+### 🔧 Open-Source GitHub Tooling Integration
+Rather than reinventing the wheel, we will use these proven open-source libraries:
+1. **Lightweight RAG (Backend)**: Instead of heavy vector databases, we will use [**`sqlite-vec`**](https://github.com/asg017/sqlite-vec), a blazing-fast, single-file C extension for SQLite. It replaces the deprecated `sqlite-vss` and allows us to store paragraph embeddings and perform vector similarity search natively in SQLite.
+2. **Spaced Repetition Algorithm (Frontend)**: For the Word Deck flashcards, we will integrate [**`FSRS.js`**](https://github.com/open-spaced-repetition/fsrs.js) (Free Spaced Repetition Scheduler). It is the modern standard (outperforming Anki's SM-2) and easily integrates into React.
+3. **RSVP Speed Reader (Frontend)**: We can adapt or draw heavy inspiration from components like `react-speed-reader` (Radivarig) or `rsvp-speed-reader` (snowfluke) to handle Optimal Recognition Point (ORP) highlighting and stream timing.
+
+### 🎓 Developer Resources Optimization
+- **GitHub Student Developer Pack**: Provides **200 monthly AI Credits** via GitHub Copilot (useful for auto-completing our React/FastAPI code during development). We can also utilize free tier access to Notion (Notion Education Plus Plan) for the annotation exporting feature.
+- **$5 OpenAI Credit**: Perfect for generating text embeddings (via `text-embedding-3-small` which is extremely cheap) for `sqlite-vec`, and powering the Chatbot/Quiz generation using `gpt-4o-mini` while staying well under budget.
+
+---
+
+## 📍 Current Project State & Architecture Summary (Updated August 2026)
+
+If a new AI agent is picking up this project, here is the current state of the codebase:
+
+### 🏗️ Architecture
+- **Backend**: FastAPI (Python 3.12+). We use PyMuPDF (`fitz`) to parse PDFs into chapters and paragraphs, hashing paragraphs (`para_hash`) for robust anchoring. SQLite is used for storage.
+- **Frontend**: React (Vite) + CSS Modules. We have implemented a premium, editorial digital magazine aesthetic using `Cormorant Garamond` and `Plus Jakarta Sans`, complete with glassmorphism and CSS animations. State is managed via Zustand.
+
+### ✅ What is Working
+- **Library & Uploads**: Users can upload PDFs. The backend parses them, extracts chapters/paragraphs, and saves them to SQLite. The Library page features a massive, cinematic "Continue Reading" hero component, plus metadata edit capabilities (book title & author editing).
+- **Reader Engine**: Reflow Reader with virtualized scrolling (`@tanstack/react-virtual`), restoring scroll position smoothly.
+- **Floating Controls**: Floating glassmorphic pill footer with instant font scaling (`A-` / `A+`), chapter position, reading time estimate, and RSVP speed reader button.
+- **Resilience & UX**: 
+  - Reading progress is tracked via `localStorage` (bookmarks).
+  - The backend gracefully handles API Rate Limits (HTTP 429) and upstream provider errors (502/503) from AI models without crashing the UI.
+  - The UI uses toast notifications for 429 errors and features polished micro-interactions (frosted glass toolbars).
+- **AI Abstraction**: We built a `BaseAIProvider`, `GeminiProvider`, and `OpenAIProvider` with a `ProviderRegistry` for seamless runtime model switching.
+
+### 🚀 Immediate Next Priorities
+1. **Implement Task 5: AI Word Deck & `FSRS.js` Spaced Repetition**: Contextual definition API (`POST /words/define`) + FSRS algorithm for flashcard deck.
+2. **Implement Task 6: AI Scene Visualizer**: Image prompt generation & visual rendering.
+3. **Implement Task 10: RAG Chatbot Sidebar**: `sqlite-vec` vector similarity search across paragraph embeddings.
+
+---
+
+## ⚡ Token-Saving Architecture & Lightweight Local RAG
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                       Uploaded Book PDF (300 Pages)                         │
+└──────────────────────────────────────┬──────────────────────────────────────┘
+                                       │ PyMuPDF Parser
+                                       ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│          SQLite `sqlite-vec` Chunks (Indexed by Chapter & `para_hash`)      │
+└──────────────────┬──────────────────────────────────────┬───────────────────┘
+                   │                                      │
+                   ▼                                      ▼
+        [1. Direct Selective Context]               [2. Lightweight Local RAG]
+  • Visualizer: 1 paragraph (~150 tokens)     • Chatbot queries retrieve top 3-5
+  • Word Deck: 1 sentence (~100 tokens)        chunks via semantic vector search
+                   │                                      │
+                   └──────────────────┬───────────────────┘
+                                      │
+                                      ▼
+                        [3. Local Caching Layer]
+  • Pre-computed DB results for words, quizzes, visual prompts, & slang cards
+  • 2nd query for same word/chapter = 0 API tokens!
+```
+
+---
+
+## 📋 Sequential Feature-by-Feature To-Do List
+
+### Task 1: Core Clean-up & Backend PDF Engine Refactoring
+- [x] **Subtask 1.1: Delete EPUB Dependencies**
+  - [x] Delete `backend/epub.py`, remove `EPUBS_DIR` routing, and strip `calibre`/`ebooklib` requirements.
+- [x] **Subtask 1.2: Refactor PDF Chapter Extraction (backend/parser.py)**
+  - [x] Implement **3-Tier Cascade Parsing Engine** (TOC Bookmarks -> Font Heuristics -> 15-Page Fallback Chunking) for 100% text extraction guarantee.
+  - [x] Implement `_merge_drop_caps()` pre-pass to merge single drop-cap letters (e.g. "D", "T") into body text.
+  - [x] Strengthen `_is_chapter_heading()` to reject single-word ALL-CAPS POV headers (GLYNDON, KILLIAN).
+  - [x] Group extracted text lines into clean paragraph blocks separated by `\n\n`.
+  - [x] **New Improvements**: Global body font size, header/footer stripping, multi-line title merging, TOC filtering, Unicode normalization, centered text detection, and scene break image detection.
+  - [x] Add `POST /admin/reparse/{book_id}` endpoint. *(already existed)*
+- [x] **Subtask 1.3: Paragraph Hash Anchor System**
+  - [x] Implement `para_hash = MD5(text[:80])[:8]` in `parser.py`.
+  - [x] Add `extract_paragraphs()` function to split chapter text into hashed chunks.
+  - [x] Add `paragraphs` table and `ai_cache` table to SQLite schema in `db.py`.
+
+---
+
+### Task 2: Provider-Agnostic AI Abstraction Layer & `sqlite-vec` Setup
+- [x] **Subtask 2.1: Abstract AI Provider Framework (`backend/ai_provider/`)**
+  - [x] Build `BaseAIProvider` class (`generate_text()`, `generate_json()`, `generate_image()`, `generate_embedding()`).
+  - [x] Implement **Gemini Adapter** (`gemini_provider.py`) wrapping google-genai SDK.
+  - [x] Implement **OpenAI-Compatible Adapter** (`openai_provider.py`) supporting OpenAI, OpenRouter, and Ollama via httpx.
+  - [x] Implement **Provider Registry** (`registry.py`) with runtime switching and auto-detection.
+  - [x] Add `GET/POST /settings/ai` endpoints for provider switching.
+- [x] **Subtask 2.2: SQLite AI Cache & Vector Extension**
+  - [x] `pip install sqlite-vec` and load extension in `db.py`.
+  - [x] Create `docs_vec` virtual table for RAG paragraph embeddings.
+  - [x] Create `ai_cache` table for caching generated quizzes, prompts, and words.
+
+---
+
+### Task 3: Reader Engine Optimization & RSVP Integration
+- [x] **Subtask 3.1: Reader Engine Consolidation (frontend/src/components/Reader)**
+  - [x] Deprecated and deleted the legacy `react-pdf` Canvas viewer to optimize performance and prevent memory lag.
+  - [x] UI now defaults purely to Reflow View which powers all core AI interactions.
+- [x] **Subtask 3.2: Typography & Theme Engine**
+  - [x] Lora serif font, Paper White/Sepia/Dark themes, font size scaling (`A-` / `A+`).
+- [x] **Subtask 3.3: RSVP Speed-Reader Overlay**
+  - [x] Integrate/adapt open-source React RSVP logic (ORP highlighting, 100–800 WPM slider).
+- [x] **Subtask 3.4: Premium UX/UI Redesign (Editorial Aesthetic)**
+  - [x] Update typography to use Cormorant Garamond and Plus Jakarta Sans.
+  - [x] Implement a cinematic "Hero" component for the Library's Continue Reading section.
+  - [x] Add glassmorphism floating pill footer with instant font controls, RSVP speed reader, and reading metrics.
+
+---
+
+### Task 4: 3-Color Highlight & Paragraph Annotations
+- [x] **Subtask 4.1: 3-Color Contextual Selection Menu**
+  - [x] Floating menu: 🟡 **Yellow** (Quote), 🟢 **Green** (Vocab), 🌸 **Pink** (Visualize).
+  - [x] Connect selection to backend `POST /highlights` anchored by `para_hash`.
+- [x] **Subtask 4.2: Paragraph Annotation & Emoji Drawer**
+  - [x] Free-form text note drawer + 9 emoji reactions (`💭 🔥 ❤️ ⭐ 🤔 😤 💡 😂 🌟`).
+- [x] **Subtask 4.3: Annotation Journal View**
+  - [x] Chronological diary of book highlights and notes.
+
+---
+
+### Task 5: AI Feature 1 — AI Word Deck & `FSRS.js` Spaced Repetition
+- [x] **Subtask 5.1: Contextual Definition API (`POST /words/define`)**
+  - [x] Fetch highlighted word + target sentence (~100 tokens). Check SQLite cache.
+  - [x] Generate JSON: `{ word, part_of_speech, definition, book_sentence, example_1, example_2 }`.
+- [x] **Subtask 5.2: Word Deck UI & Flip-Card Quiz**
+  - [x] Interactive 3D Flip-Card UI.
+  - [x] **Implement `FSRS.js`**: Integrated `ts-fsrs` algorithm with rating buttons (`Again`, `Hard`, `Good`, `Easy`) and database state persistence (`PATCH /words/{id}/fsrs`).
+
+---
+
+### Task 6: AI Feature 2 — AI Scene Visualizer
+- [ ] **Subtask 6.1: Visualization API (`POST /visualize`)**
+  - [ ] Prompt AI Provider text model to output cinematic image prompt.
+  - [ ] Pass prompt to Image Provider (Imagen 3 / DALL-E 3). Save image to `/storage/images/`.
+- [ ] **Subtask 6.2: Scene Visualizer UI & Lightbox**
+  - [ ] Modal with mode cards (Scene, Character, Mood, Abstract).
+  - [ ] Render artwork inline beneath paragraph + lightbox view.
+
+---
+
+### Task 7: AI Feature 3 — Slang & Idioms Scanner
+- [ ] **Subtask 7.1: Slang Scan API (`POST /slang/scan`)**
+  - [ ] Scan chapter text for slang/idioms. Output JSON: literal vs actual meaning + usage examples.
+- [ ] **Subtask 7.2: Swipeable Cards UI**
+  - [ ] Instagram-story-style popover card deck at chapter end.
+
+---
+
+### Task 8: AI Feature 4 — AI Chapter Quiz Generator
+- [ ] **Subtask 8.1: Chapter Quiz API (`POST /quiz/generate`)**
+  - [ ] Load chapter text + green highlighted words. Output 5–7 questions JSON (Vocab MCQs, fill-in-the-blank).
+- [ ] **Subtask 8.2: Interactive Quiz UI**
+  - [ ] Step-by-step quiz screen with instant answer validation and accuracy tracking.
+
+---
+
+### Task 9: AI Feature 5 — Character & World Wiki Gallery
+- [ ] **Subtask 9.1: Entity Extraction Backend**
+  - [ ] Trigger background bio summary generator when Character artwork is generated.
+- [ ] **Subtask 9.2: Gallery UI**
+  - [ ] Dedicated view displaying visual wiki grid and expandable bio modals.
+
+---
+
+### Task 10: AI Feature 6 — RAG Chatbot Sidebar
+- [ ] **Subtask 10.1: Lightweight Local RAG Retriever (`backend/rag.py`)**
+  - [ ] Query `docs_vec` virtual table in SQLite via `sqlite-vec` to return top 3–5 semantically matching paragraphs.
+- [ ] **Subtask 10.2: Chatbot API (`POST /chat`)**
+  - [ ] Package `sqlite-vec` chunks + user notes + active page into a highly token-efficient prompt payload.
+- [ ] **Subtask 10.3: Resizable Chatbot Sidebar UI**
+  - [ ] 340px floating sidebar with quick action prompt buttons ("Explain this paragraph").
+
+---
+
+### Task 11: Deployment Readiness & PWA
+- [ ] **Subtask 11.1: Production Security**
+  - [ ] Audit CORS, `.env`, and implement centralized Axios error toasts.
+- [ ] **Subtask 11.2: Mobile & PWA Optimization**
+  - [ ] `manifest.json`, PWA icons, and service worker caching for offline reading.
+
+---
+
+## 🧪 Verification Plan
+Each task will be verified independently. Token logs will be audited during tests to confirm maximum efficiency of the $5 OpenAI API budget and the `sqlite-vec` RAG implementation.

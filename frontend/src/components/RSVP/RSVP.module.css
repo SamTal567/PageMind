@@ -1,0 +1,215 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   RSVP Overlay — Speed reading with ORP focus guide
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--pm-color-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: var(--pm-z-rsvp);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.card {
+  background: var(--pm-color-surface);
+  border: 1px solid var(--pm-color-border);
+  border-radius: var(--pm-radius-xl);
+  padding: 2.5rem 3rem 2rem;
+  min-width: 420px;
+  max-width: 90vw;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.25rem;
+  box-shadow: var(--pm-shadow-xl);
+  animation: fadeInScale 200ms ease-out;
+}
+
+@keyframes fadeInScale {
+  from { opacity: 0; transform: scale(0.95); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+/* ─── Word display with ORP guide ──────────────────────────────────────── */
+.wordWrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding: 1rem 0;
+}
+
+.orpGuide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: #E53935;
+  opacity: 0.45;
+  transform: translateX(-0.5px);
+  pointer-events: none;
+}
+
+.wordDisplay {
+  font-family: var(--pm-font-body);
+  font-size: 3rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  display: flex;
+  align-items: baseline;
+  gap: 0;
+  min-height: 1.2em;
+  user-select: none;
+}
+
+.wordBefore,
+.wordAfter {
+  color: var(--pm-color-text-primary);
+}
+
+.wordOrp {
+  color: var(--pm-color-accent);
+  font-weight: 600;
+}
+
+/* ─── Word counter ─────────────────────────────────────────────────────── */
+.wordCounter {
+  font-family: var(--pm-font-mono);
+  font-size: 11px;
+  color: var(--pm-color-text-muted);
+  letter-spacing: 0.02em;
+}
+
+/* ─── Progress bar ─────────────────────────────────────────────────────── */
+.progressBar {
+  width: 100%;
+  height: 3px;
+  background: var(--pm-color-border);
+  border-radius: var(--pm-radius-full);
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  background: var(--pm-color-accent);
+  border-radius: var(--pm-radius-full);
+  transition: width 0.1s linear;
+}
+
+/* ─── Controls ─────────────────────────────────────────────────────────── */
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.controls button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.375rem;
+  color: var(--pm-color-text-secondary);
+  border-radius: var(--pm-radius-sm);
+  transition: color var(--pm-transition-fast), background var(--pm-transition-fast);
+}
+
+.controls button:hover {
+  color: var(--pm-color-text-primary);
+  background: var(--pm-color-bg-secondary);
+}
+
+.controls button:focus-visible {
+  outline: 2px solid var(--pm-color-accent);
+  outline-offset: 2px;
+}
+
+.playBtn {
+  color: var(--pm-color-accent) !important;
+  width: 52px;
+  height: 52px;
+  border-radius: 50% !important;
+  background: var(--pm-color-bg-secondary) !important;
+}
+
+.playBtn:hover {
+  background: var(--pm-color-bg-tertiary) !important;
+}
+
+/* ─── WPM slider ───────────────────────────────────────────────────────── */
+.wpmControl {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.wpmLabel {
+  font-size: var(--pm-font-size-xs);
+  color: var(--pm-color-text-muted);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-family: var(--pm-font-body);
+}
+
+.wpmSlider {
+  width: 100%;
+  accent-color: var(--pm-color-accent);
+  cursor: pointer;
+}
+
+/* ─── Keyboard hint ────────────────────────────────────────────────────── */
+.keyHint {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--pm-font-body);
+  font-size: 10px;
+  color: var(--pm-color-text-muted);
+  opacity: 0.6;
+}
+
+.keyHint span {
+  display: inline-block;
+  padding: 0.125rem 0.375rem;
+  background: var(--pm-color-bg-secondary);
+  border: 1px solid var(--pm-color-border);
+  border-radius: var(--pm-radius-sm);
+  font-family: var(--pm-font-mono);
+  font-size: 10px;
+}
+
+/* ─── Responsive ───────────────────────────────────────────────────────── */
+@media (max-width: 480px) {
+  .card {
+    min-width: unset;
+    padding: 2rem 1.5rem 1.5rem;
+  }
+
+  .wordDisplay {
+    font-size: 2.25rem;
+  }
+
+  .controls {
+    gap: 0.875rem;
+  }
+
+  .playBtn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .keyHint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card { animation: none; }
+  .progressFill { transition: none; }
+}

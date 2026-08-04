@@ -1,0 +1,146 @@
+PageMind
+AI-Powered Novel & Motivational Book Reader
+Product Requirements Document  |  v1.0
+
+1. Product Overview
+PageMind is a cross-platform reading companion built specifically for novels and motivational books. Unlike generic ebook readers, PageMind enriches the reading experience with AI-powered scene visualization, vocabulary building, an intelligent chatbot, and deep annotation tools — all while keeping the reading experience distraction-free.
+
+It is NOT designed for technical books, finance books, or reference material. The entire product is optimized for narrative and motivational prose — books where imagination, language, and emotional resonance matter.
+
+Target platforms
+Desktop (Windows, macOS, Linux) via Tauri wrapper
+Web browser (React PWA)
+Android via PWA install
+
+Core philosophy
+Read better — not just faster. RSVP and comfortable reader mode coexist.
+Visualize what you read — scenes, characters, and moods become images.
+Learn from what you read — words, phrases, and slang become usable knowledge.
+Remember what you read — annotations, notes, and a chatbot that knows your book.
+
+2. Tech Stack
+
+3. Feature Specifications
+3.1  Reading Core
+
+
+PDF import & EPUB export
+Users upload a PDF from their device. The backend (PyMuPDF) extracts text chapter by chapter, detects chapter breaks using heading patterns and page structure, and stores the parsed content in SQLite. The original PDF file is preserved on disk for page-accurate rendering via react-pdf.
+
+Upload triggers chapter detection — shows a chapter list before reading begins.
+EPUB export: user can download a clean EPUB at any time via Calibre CLI on the backend.
+Cover image auto-fetched from Google Books API using title + author detection.
+
+Reader view
+Clean, distraction-free reading interface with three themes: Light (paper white), Dark (near-black), and Sepia (warm off-white). Typography is serif (Lora or Playfair Display) at adjustable size. Chapter navigation via a slide-in sidebar.
+
+RSVP reader
+Available for any scope: full book, current chapter, or selected text. Launches as an overlay on the current reader view. Uses the same RSVP engine already built (ORP-anchored word flash, 100–800 WPM slider, pause/reset).
+Speed persists across sessions per user preference.
+RSVP can be toggled mid-chapter without losing reading position.
+
+3.2  Scene Visualizer
+
+
+How it works
+User selects text using the pink highlight color (dedicated to visualization). A popup appears: 'Visualize this?' with four mode buttons: Scene, Character, Mood, and Abstract. On confirm:
+Selected text is sent to Gemini Flash with a specialized system prompt.
+Gemini returns a cinematic image generation prompt tuned to the chosen mode.
+Prompt sent to Imagen 3 (imagen-3.0-generate-002).
+Generated image saved to /images/{book_id}/{para_hash}.jpg and displayed inline next to the passage.
+If a named character or place is detected, the image is also saved to the Character/World Gallery.
+
+Visualization modes
+
+Character & world gallery
+A dedicated tab in the app that auto-populates as you read and visualize. Each named character or place gets a card with: the generated image, all passages where they appear, and a short AI-generated bio (pulled from web search or derived from book context). This builds a visual wiki of the book as you read it.
+
+3.3  Vocabulary System
+
+
+Highlight color system
+
+Word deck
+When a green highlight is made, Gemini Flash instantly returns: the definition, the word's usage in that exact sentence, 2 real-world example sentences, and part of speech. This is stored as a 'card' in the book's word deck.
+Deck is organized per book and per chapter.
+Self-quiz mode: flip-card UI — front shows the word, back shows definition + book sentence.
+Spaced repetition option: tracks which words you get wrong and surfaces them more often.
+Export to Notion: entire deck can be pushed as a Notion database table via the chatbot.
+
+AI chapter quiz
+Triggered automatically when the user marks a chapter as finished (or manually via the chapter menu). Gemini Flash receives the full chapter text + all green-highlighted words from that chapter, and returns 5-7 questions:
+2-3 vocabulary MCQs (word meaning, synonym, usage)
+2 fill-in-the-blank using actual sentences from the chapter
+1-2 phrase-in-context questions (what does X mean in this context?)
+Scores are saved. A running accuracy chart per word is maintained so you can see which words keep tripping you up.
+
+Slang in real life
+Gemini Flash scans each chapter for slang, idioms, colloquialisms, and culturally-loaded phrases. For each one detected, it generates a card with: the phrase, its literal vs actual meaning, and 3 examples of how a real person would say it — in a text message, in spoken conversation, and in a semi-formal context.
+Cards appear as a swipeable stack after each chapter (like Instagram stories).
+Can be saved to the word deck or dismissed.
+Especially powerful for motivational books — phrases like 'bite the bullet' or 'move the needle' become part of your active vocabulary.
+
+3.4  Paragraph Annotations
+
+
+Adding annotations
+Long-press (mobile) or right-click (desktop) any paragraph to open the annotation drawer. Two annotation types are supported:
+Text note: free-form typed note up to 500 characters.
+Emoji reaction: pick from a curated set — 💭 🔥 ❤️ ⭐ 🤔 😤 💡 😂 🌟 — multiple allowed per paragraph.
+Both can be combined on the same paragraph. Annotations are stored using a paragraph hash (derived from the first 80 characters of the paragraph text) so they survive any reformatting or EPUB conversion.
+
+Annotation journal
+A dedicated view accessible from the book menu that shows all annotations in reading order — like a personal diary of your reaction to the book. Each entry shows: the annotated paragraph snippet, your note/emoji, the chapter and approximate page. Exportable to Notion via the chatbot.
+
+3.5  AI Reading Companion (Chatbot)
+
+
+UI placement
+A floating toggle button (book icon) sits at the right edge of the reader at all times. Clicking it slides open a 340px-wide sidebar panel with the chat interface. Clicking again collapses it. On mobile, it opens as a bottom sheet at 60% screen height. The reader text reflows gracefully when the sidebar is open on desktop.
+
+Context the chatbot always has
+Current book title, author, and description
+Current chapter number and title
+Last 3 paragraphs the user has read (for 'explain this' queries)
+All notes and highlights made in the session
+Word deck for the current book
+
+What the chatbot can do
+
+Tool integrations
+Notion: The chatbot can create a new Notion page for the book, push the word deck as a database, and export annotation journal entries. Requires user to connect their Notion workspace via OAuth on first use.
+
+Google Calendar: User can ask 'Set a reading goal — finish this book in 2 weeks' and the chatbot creates daily 30-minute reading events. Requires Google Calendar OAuth.
+
+Web search: Used for author lookups, historical context of the book's setting, and explaining real-world references found in the text. Results are summarized and cited inline in the chat.
+
+4. Data Model (SQLite)
+
+5. FastAPI Backend Endpoints
+
+6. Build Phases
+
+7. Key Gemini System Prompts
+Visualization prompt (Scene mode)
+
+Word definition prompt
+
+Chatbot system prompt
+
+8. Project File Structure
+
+9. Getting Started
+Prerequisites
+Node.js 20+, Python 3.11+, Rust (for Tauri)
+Google AI Studio API key (free tier covers Gemini Flash + Imagen 3)
+Calibre installed (for EPUB conversion)
+
+Environment variables (.env)
+
+Quick start
+cd backend && pip install fastapi pymupdf ebooklib google-generativeai uvicorn
+uvicorn main:app --reload
+cd frontend && npm install && npm run dev
+Open http://localhost:5173 and upload a PDF.
+
+PageMind PRD — built with PageMind concept by Sam (Samarth Talreja)

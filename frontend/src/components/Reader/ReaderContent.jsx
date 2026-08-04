@@ -1,0 +1,203 @@
+import React, { useRef, useEffect } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+
+import AnnotatedParagraph from './AnnotatedParagraph'
+import InlineVisual from './InlineVisual'
+import { applyHighlights } from '../../hooks/useHighlights'
+import { useReaderStore } from '../../store'
+import styles from './Reader.module.css'
+
+export default function ReaderContent({
+  readingMode,
+  chapterLoading,
+  chapterText,
+  chapterParagraphs,
+  chapterTitle,
+  currentChapter,
+  totalChapters,
+  visualMap,
+  highlights,
+  annotationMap,
+  refreshAnnotations,
+  bookId,
+  currentBook,
+  minutesLeft,
+  containerRef
+}) {
+  const { setCurrentChapter } = useReaderStore()
+
+  // Old pixel-based scroll logic removed. New virtualizer index logic placed below.
+
+  const paragraphsToRender = chapterParagraphs.length > 0
+    ? chapterParagraphs
+    : chapterText
+      ? chapterText
+          .split(/\n{2,}/)
+          .map((p) => p.replace(/\n/g, ' ').replace(/\s{2,}/g, ' ').trim())
+          .filter(Boolean)
+          .map((text, i) => ({
+            para_index: i,
+            para_hash: `fallback_${currentChapter}_${i}`,
+            text
+          }))
+      : []
+
+  const virtualizer = useVirtualizer({
+    count: paragraphsToRender.length,
+    getScrollElement: () => containerRef.current,
+    estimateSize: () => 150, // Estimate 150px height per paragraph
+    overscan: 5,
+  })
+
+  // Track and restore scroll position using virtualizer index
+  // 1. Restore on initial load of the chapter
+  useEffect(() => {
+    if (chapterLoading || !chapterText || !virtualizer) return
+
+    const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
+    const saved = localStorage.getItem(scrollKey)
+    if (saved) {
+      setTimeout(() => {
+        virtualizer.scrollToIndex(parseInt(saved, 10), { align: 'start' })
+      }, 50)
+    }
+  }, [bookId, currentChapter, chapterLoading, chapterText]) // Run once per chapter load
+
+  // 2. Save index on scroll
+  useEffect(() => {
+    if (chapterLoading || !chapterText || !virtualizer) return
+    const items = virtualizer.getVirtualItems()
+    if (items.length > 0) {
+      const topIndex = items[0].index
+      const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
+      
+      const timeoutId = setTimeout(() => {
+        localStorage.setItem(scrollKey, topIndex.toString())
+      }, 500)
+      
+      return () => clearTimeout(timeoutId)
+    }
+  }, [virtualizer.getVirtualItems(), bookId, currentChapter, chapterLoading, chapterText])
+
+  // Chapter navigation
+  const handlePrevChapter = () => {
+    if (currentChapter > 1) setCurrentChapter(currentChapter - 1)
+  }
+  const handleNextChapter = () => {
+    if (currentChapter < totalChapters) setCurrentChapter(currentChapter + 1)
+  }
+
+  if (chapterLoading) {
+    return (
+      <div className={styles.scroll}>
+        <article className={styles.content}>
+          <div className={styles.chapterSpinner} role="status">
+            <div className={styles.spinner} aria-hidden="true" />
+            <p>Loading chapter…</p>
+          </div>
+        </article>
+      </div>
+    )
+  }
+
+  if (!chapterText) {
+    return (
+      <div className={styles.scroll}>
+        <article className={styles.content}>
+          <p className={styles.placeholder}>
+            Select a chapter from the menu to start reading.
+          </p>
+        </article>
+      </div>
+    )
+  }
+
+
+
+  return (
+    <div ref={containerRef} className={styles.scroll}>
+      <article className={styles.content}>
+        <div className={styles.chapterBody}>
+          {chapterTitle && (
+            <h1 className={styles.chapterTitle}>{chapterTitle}</h1>
+          )}
+          
+          <div className={styles.chapterText} style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }}>
+            {virtualizer.getVirtualItems().map((virtualItem) => {
+              const para = paragraphsToRender[virtualItem.index]
+              const paraHash = para.para_hash
+              const ann = annotationMap[paraHash]
+              const vis = visualMap[paraHash] || visualMap[virtualItem.index]
+
+              return (
+                <div
+                  key={virtualItem.key}
+                  data-index={virtualItem.index}
+                  ref={virtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualItem.start}px)`,
+                  }}
+                >
+                  <AnnotatedParagraph
+                    paraHash={paraHash}
+                    bookId={bookId}
+                    chapterId={currentChapter}
+                    annotation={ann}
+                    onAnnotationSaved={refreshAnnotations}
+                  >
+                    <p>{applyHighlights(para.text, highlights)}</p>
+                  </AnnotatedParagraph>
+                  
+                  {vis && (
+                    <InlineVisual
+                      imageUrl={vis.image_url}
+                      prompt={vis.prompt}
+                    />
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Chapter Navigation Buttons */}
+        <div className={styles.chapterNav}>
+          <button 
+            className={styles.navBtn} 
+            onClick={handlePrevChapter} 
+            disabled={currentChapter <= 1}
+          >
+            ← Previous Chapter
+          </button>
+          <button 
+            className={styles.navBtn} 
+            onClick={handleNextChapter} 
+            disabled={currentChapter >= totalChapters}
+          >
+            Next Chapter →
+          </button>
+        </div>
+      </article>
+
+      {/* Reading progress footer */}
+      {totalChapters > 0 && (
+        <footer className={styles.progressFooter}>
+          <span className={styles.progressChapter}>
+            Chapter {currentChapter} of {totalChapters}
+          </span>
+          <div className={styles.progressBarWrap}>
+            <div
+              className={styles.progressBarFill}
+              style={{ width: `${(currentChapter / totalChapters) * 100}%` }}
+            />
+          </div>
+          <span className={styles.progressTime}>~{minutesLeft} min left</span>
+        </footer>
+      )}
+    </div>
+  )
+}

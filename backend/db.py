@@ -1,0 +1,642 @@
+"""
+PageMind — SQLite database initialisation and CRUD helpers.
+All functions are async (aiosqlite).
+"""
+from __future__ import annotations
+import os
+import json
+import aiosqlite
+import sqlite_vec
+from typing import Optional, List
+
+DB_PATH = os.getenv("DB_PATH", "./pagemind.db")
+
+
+async def get_db() -> aiosqlite.Connection:
+    db = await aiosqlite.connect(DB_PATH, check_same_thread=False)
+    await db.enable_load_extension(True)
+    await db.load_extension(sqlite_vec.loadable_path())
+    await db.enable_load_extension(False)
+    db.row_factory = aiosqlite.Row
+    await db.execute("PRAGMA journal_mode=WAL")
+    await db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+async def init_db() -> None:
+    """Create all tables if they don't exist."""
+    async with aiosqlite.connect(DB_PATH, check_same_thread=False) as db:
+        await db.enable_load_extension(True)
+        await db.load_extension(sqlite_vec.loadable_path())
+        await db.enable_load_extension(False)
+        await db.execute("PRAGMA journal_mode=WAL")
+        await db.execute("PRAGMA foreign_keys=ON")
+
+        await db.executescript("""
+            CREATE TABLE IF NOT EXISTS books (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                title           TEXT NOT NULL,
+                author          TEXT,
+                cover_url       TEXT,
+                file_path       TEXT NOT NULL,
+                epub_path       TEXT,
+                added_at        TEXT NOT NULL DEFAULT (datetime('now')),
+                last_read_at    TEXT,
+                progress_chapter INTEGER NOT NULL DEFAULT 0,
+                progress_para   INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS chapters (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id      INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                number       INTEGER NOT NULL,
+                title        TEXT,
+                start_page   INTEGER NOT NULL DEFAULT 0,
+                text_content TEXT NOT NULL DEFAULT '',
+                word_count   INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS highlights (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id       INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                chapter_id    INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+                para_hash     TEXT NOT NULL,
+                color         TEXT NOT NULL CHECK(color IN ('yellow','green','pink')),
+                selected_text TEXT NOT NULL,
+                note          TEXT,
+                created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS word_deck (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id       INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                chapter_id    INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+                word          TEXT NOT NULL,
+                definition    TEXT NOT NULL,
+                part_of_speech TEXT,
+                book_sentence TEXT NOT NULL,
+                examples      TEXT NOT NULL DEFAULT '[]',
+                correct_count INTEGER NOT NULL DEFAULT 0,
+                wrong_count   INTEGER NOT NULL DEFAULT 0,
+                due           TEXT,
+                stability     REAL NOT NULL DEFAULT 0,
+                difficulty    REAL NOT NULL DEFAULT 0,
+                elapsed_days  INTEGER NOT NULL DEFAULT 0,
+                scheduled_days INTEGER NOT NULL DEFAULT 0,
+                reps          INTEGER NOT NULL DEFAULT 0,
+                lapses        INTEGER NOT NULL DEFAULT 0,
+                state         INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS annotations (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id    INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                para_hash  TEXT NOT NULL,
+                chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+                note_text  TEXT,
+                emojis     TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS images (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id    INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                para_hash  TEXT NOT NULL,
+                mode       TEXT NOT NULL,
+                prompt     TEXT NOT NULL,
+                file_path  TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS gallery (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id          INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                entity_name      TEXT NOT NULL,
+                entity_type      TEXT NOT NULL DEFAULT 'character',
+                image_path       TEXT NOT NULL,
+                appearances_json TEXT NOT NULL DEFAULT '[]',
+                bio              TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS quiz_results (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id      INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                chapter_id   INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+                score        INTEGER NOT NULL,
+                total        INTEGER NOT NULL,
+                answers_json TEXT NOT NULL DEFAULT '[]',
+                taken_at     TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS chapter_visuals (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id      INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                chapter_num  INTEGER NOT NULL,
+                visuals_json TEXT NOT NULL DEFAULT '[]',
+                created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(book_id, chapter_num)
+            );
+
+            CREATE TABLE IF NOT EXISTS bookmarks (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                chapter_num INTEGER NOT NULL,
+                page_number INTEGER NOT NULL DEFAULT 0,
+                label       TEXT,
+                created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(book_id, chapter_num, page_number)
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_history (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id         INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                session_id      TEXT NOT NULL,
+                role            TEXT NOT NULL CHECK(role IN ('user','assistant','system')),
+                content         TEXT NOT NULL,
+                tool_calls_json TEXT,
+                created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS paragraphs (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                chapter_id  INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+                para_index  INTEGER NOT NULL,
+                para_hash   TEXT NOT NULL,
+                text        TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_cache (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                cache_key    TEXT NOT NULL UNIQUE,
+                feature_type TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+        """)
+        
+        # Create virtual table for vector embeddings (1536 dim for OpenAI text-embedding-3-small)
+        await db.execute("""
+            CREATE VIRTUAL TABLE IF NOT EXISTS docs_vec 
+            USING vec0(
+                para_hash TEXT KEY,
+                book_id INTEGER,
+                embedding float[1536]
+            );
+        """)
+        await db.commit()
+
+
+# ─── Books ────────────────────────────────────────────────────────────────────
+
+async def insert_book(db: aiosqlite.Connection, title: str, author: Optional[str],
+                      file_path: str, cover_url: Optional[str] = None) -> int:
+    cur = await db.execute(
+        "INSERT INTO books (title, author, file_path, cover_url) VALUES (?,?,?,?)",
+        (title, author, file_path, cover_url),
+    )
+    await db.commit()
+    return cur.lastrowid
+
+
+async def list_books(db: aiosqlite.Connection) -> List[dict]:
+    cur = await db.execute("SELECT * FROM books ORDER BY added_at DESC")
+    rows = await cur.fetchall()
+    return [dict(r) for r in rows]
+
+
+async def get_book(db: aiosqlite.Connection, book_id: int) -> Optional[dict]:
+    cur = await db.execute("SELECT * FROM books WHERE id=?", (book_id,))
+    row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def update_book(db: aiosqlite.Connection, book_id: int, title: Optional[str] = None, author: Optional[str] = None) -> None:
+    if title and author:
+        await db.execute("UPDATE books SET title=?, author=? WHERE id=?", (title, author, book_id))
+    elif title:
+        await db.execute("UPDATE books SET title=? WHERE id=?", (title, book_id))
+    elif author:
+        await db.execute("UPDATE books SET author=? WHERE id=?", (author, book_id))
+    await db.commit()
+
+
+async def update_book_progress(db: aiosqlite.Connection, book_id: int,
+                                chapter: int, para: int) -> None:
+    await db.execute(
+        "UPDATE books SET progress_chapter=?, progress_para=?, last_read_at=datetime('now') WHERE id=?",
+        (chapter, para, book_id),
+    )
+    await db.commit()
+
+
+
+
+
+
+async def delete_book(db: aiosqlite.Connection, book_id: int) -> None:
+    # Get book to find file paths
+    cur = await db.execute("SELECT file_path, epub_path FROM books WHERE id=?", (book_id,))
+    row = await cur.fetchone()
+    
+    if row:
+        # Delete files from disk
+        if row["file_path"] and os.path.exists(row["file_path"]):
+            try:
+                os.remove(row["file_path"])
+            except OSError:
+                pass
+        if row["epub_path"] and os.path.exists(row["epub_path"]):
+            try:
+                os.remove(row["epub_path"])
+            except OSError:
+                pass
+                
+        # Delete generated images directory for this book
+        images_dir = os.path.join(os.getenv("STORAGE_PATH", "./storage"), "images", str(book_id))
+        if os.path.exists(images_dir):
+            import shutil
+            try:
+                shutil.rmtree(images_dir)
+            except OSError:
+                pass
+
+    # Delete from database (cascades to other tables)
+    await db.execute("DELETE FROM books WHERE id=?", (book_id,))
+    await db.commit()
+
+
+# ─── Chapters ─────────────────────────────────────────────────────────────────
+
+async def insert_chapters(db: aiosqlite.Connection, book_id: int, chapters: list) -> None:
+    """Bulk-insert parsed chapters."""
+    await db.executemany(
+        "INSERT INTO chapters (book_id, number, title, start_page, text_content, word_count) VALUES (?,?,?,?,?,?)",
+        [
+            (book_id, ch["number"], ch.get("title"), ch["start_page"],
+             ch["text_content"], len(ch["text_content"].split()))
+            for ch in chapters
+        ],
+    )
+    await db.commit()
+
+
+async def list_chapters(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    cur = await db.execute(
+        "SELECT id, book_id, number, title, start_page, word_count FROM chapters WHERE book_id=? ORDER BY number",
+        (book_id,),
+    )
+    rows = await cur.fetchall()
+    return [dict(r) for r in rows]
+
+
+async def get_chapter_text(db: aiosqlite.Connection, book_id: int, chapter_num: int) -> Optional[dict]:
+    cur = await db.execute(
+        "SELECT * FROM chapters WHERE book_id=? AND number=?",
+        (book_id, chapter_num),
+    )
+    row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def resolve_chapter_id(db: aiosqlite.Connection, book_id: int, chapter_num: int) -> Optional[int]:
+    """Convert a chapter number to its database row ID. Returns None if not found."""
+    cur = await db.execute(
+        "SELECT id FROM chapters WHERE book_id=? AND number=?",
+        (book_id, chapter_num),
+    )
+    row = await cur.fetchone()
+    return row["id"] if row else None
+
+
+async def delete_chapters(db: aiosqlite.Connection, book_id: int) -> None:
+    """Delete all chapters for a book (used by reparse)."""
+    await db.execute("DELETE FROM paragraphs WHERE book_id=?", (book_id,))
+    await db.execute("DELETE FROM chapters WHERE book_id=?", (book_id,))
+    await db.commit()
+
+
+# ─── Paragraphs ───────────────────────────────────────────────────────────────
+
+async def insert_paragraphs(db: aiosqlite.Connection, book_id: int,
+                             chapter_id: int, paragraphs: list) -> None:
+    """Bulk-insert parsed paragraph chunks for a chapter."""
+    await db.executemany(
+        "INSERT INTO paragraphs (book_id, chapter_id, para_index, para_hash, text) VALUES (?,?,?,?,?)",
+        [
+            (book_id, chapter_id, p["index"], p["para_hash"], p["text"])
+            for p in paragraphs
+        ],
+    )
+    await db.commit()
+
+
+async def list_paragraphs(db: aiosqlite.Connection, book_id: int,
+                           chapter_id: int) -> List[dict]:
+    cur = await db.execute(
+        "SELECT * FROM paragraphs WHERE book_id=? AND chapter_id=? ORDER BY para_index",
+        (book_id, chapter_id),
+    )
+    rows = await cur.fetchall()
+    return [dict(r) for r in rows]
+
+
+# ─── AI Cache ─────────────────────────────────────────────────────────────────
+
+async def get_ai_cache(db: aiosqlite.Connection, cache_key: str) -> Optional[dict]:
+    """Return cached AI response or None."""
+    cur = await db.execute(
+        "SELECT response_json FROM ai_cache WHERE cache_key=?", (cache_key,)
+    )
+    row = await cur.fetchone()
+    if row:
+        return json.loads(row["response_json"])
+    return None
+
+
+async def set_ai_cache(db: aiosqlite.Connection, cache_key: str,
+                        feature_type: str, response: dict) -> None:
+    """Cache an AI response. Overwrites existing entry for same key."""
+    await db.execute(
+        "INSERT OR REPLACE INTO ai_cache (cache_key, feature_type, response_json) VALUES (?,?,?)",
+        (cache_key, feature_type, json.dumps(response)),
+    )
+    await db.commit()
+
+
+# ─── Highlights ───────────────────────────────────────────────────────────────
+
+async def insert_highlight(db: aiosqlite.Connection, book_id: int, chapter_id: int,
+                            para_hash: str, color: str, selected_text: str,
+                            note: Optional[str] = None) -> int:
+    cur = await db.execute(
+        "INSERT INTO highlights (book_id, chapter_id, para_hash, color, selected_text, note) VALUES (?,?,?,?,?,?)",
+        (book_id, chapter_id, para_hash, color, selected_text, note),
+    )
+    await db.commit()
+    return cur.lastrowid
+
+
+async def list_highlights(db: aiosqlite.Connection, book_id: int,
+                           chapter_num: Optional[int] = None) -> List[dict]:
+    """Return all highlights for a book, optionally filtered by chapter number."""
+    if chapter_num is not None:
+        cur = await db.execute(
+            """SELECT h.* FROM highlights h
+               JOIN chapters c ON h.chapter_id = c.id
+               WHERE h.book_id=? AND c.number=?
+               ORDER BY h.created_at""",
+            (book_id, chapter_num),
+        )
+    else:
+        cur = await db.execute(
+            "SELECT * FROM highlights WHERE book_id=? ORDER BY created_at",
+            (book_id,),
+        )
+    rows = await cur.fetchall()
+    return [dict(r) for r in rows]
+
+
+# ─── Word Deck ────────────────────────────────────────────────────────────────
+
+async def insert_word_card(db: aiosqlite.Connection, book_id: int, chapter_id: int,
+                            word: str, definition: str, part_of_speech: Optional[str],
+                            book_sentence: str, examples: list) -> int:
+    cur = await db.execute(
+        """INSERT INTO word_deck
+           (book_id, chapter_id, word, definition, part_of_speech, book_sentence, examples)
+           VALUES (?,?,?,?,?,?,?)""",
+        (book_id, chapter_id, word, definition, part_of_speech,
+         book_sentence, json.dumps(examples)),
+    )
+    await db.commit()
+    return cur.lastrowid
+
+
+async def list_word_cards(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    cur = await db.execute(
+        "SELECT * FROM word_deck WHERE book_id=? ORDER BY id DESC", (book_id,)
+    )
+    rows = await cur.fetchall()
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["examples"] = json.loads(d["examples"])
+        result.append(d)
+    return result
+
+
+async def update_word_score(db: aiosqlite.Connection, word_id: int, correct: bool) -> None:
+    col = "correct_count" if correct else "wrong_count"
+    await db.execute(f"UPDATE word_deck SET {col}={col}+1 WHERE id=?", (word_id,))
+    await db.commit()
+
+
+async def update_word_fsrs(db: aiosqlite.Connection, word_id: int, fsrs_data: dict) -> None:
+    """Update FSRS scheduling parameters for a word card after user review."""
+    await db.execute(
+        """UPDATE word_deck SET
+           due = ?,
+           stability = ?,
+           difficulty = ?,
+           elapsed_days = ?,
+           scheduled_days = ?,
+           reps = ?,
+           lapses = ?,
+           state = ?
+           WHERE id = ?""",
+        (
+            fsrs_data.get("due"),
+            fsrs_data.get("stability", 0),
+            fsrs_data.get("difficulty", 0),
+            fsrs_data.get("elapsed_days", 0),
+            fsrs_data.get("scheduled_days", 0),
+            fsrs_data.get("reps", 0),
+            fsrs_data.get("lapses", 0),
+            fsrs_data.get("state", 0),
+            word_id,
+        ),
+    )
+    await db.commit()
+
+
+# ─── Bookmarks ───────────────────────────────────────────────────────────────
+
+async def insert_bookmark(db: aiosqlite.Connection, book_id: int,
+                           chapter_num: int, page_number: int = 0,
+                           label: Optional[str] = None) -> int:
+    cur = await db.execute(
+        """INSERT OR REPLACE INTO bookmarks (book_id, chapter_num, page_number, label)
+           VALUES (?,?,?,?)""",
+        (book_id, chapter_num, page_number, label),
+    )
+    await db.commit()
+    return cur.lastrowid
+
+
+async def list_bookmarks(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    cur = await db.execute(
+        "SELECT * FROM bookmarks WHERE book_id=? ORDER BY chapter_num, page_number",
+        (book_id,),
+    )
+    rows = await cur.fetchall()
+    return [dict(r) for r in rows]
+
+
+async def delete_bookmark(db: aiosqlite.Connection, bookmark_id: int) -> None:
+    await db.execute("DELETE FROM bookmarks WHERE id=?", (bookmark_id,))
+    await db.commit()
+
+
+async def get_bookmark(db: aiosqlite.Connection, book_id: int,
+                        chapter_num: int, page_number: int = 0) -> Optional[dict]:
+    cur = await db.execute(
+        "SELECT * FROM bookmarks WHERE book_id=? AND chapter_num=? AND page_number=?",
+        (book_id, chapter_num, page_number),
+    )
+    row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+# ─── Annotations ──────────────────────────────────────────────────────────────
+
+async def insert_annotation(db: aiosqlite.Connection, book_id: int, para_hash: str,
+                              chapter_id: Optional[int], note_text: Optional[str],
+                              emojis: list) -> int:
+    cur = await db.execute(
+        "SELECT id FROM annotations WHERE book_id=? AND para_hash=?",
+        (book_id, para_hash),
+    )
+    row = await cur.fetchone()
+    if row:
+        if not note_text and not emojis:
+            await db.execute("DELETE FROM annotations WHERE id=?", (row["id"],))
+            await db.commit()
+            return row["id"]
+        else:
+            await db.execute(
+                "UPDATE annotations SET chapter_id=?, note_text=?, emojis=?, created_at=datetime('now') WHERE id=?",
+                (chapter_id, note_text, json.dumps(emojis), row["id"]),
+            )
+            await db.commit()
+            return row["id"]
+    else:
+        cur = await db.execute(
+            "INSERT INTO annotations (book_id, para_hash, chapter_id, note_text, emojis) VALUES (?,?,?,?,?)",
+            (book_id, para_hash, chapter_id, note_text, json.dumps(emojis)),
+        )
+        await db.commit()
+        return cur.lastrowid
+
+
+async def list_annotations(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    cur = await db.execute(
+        "SELECT * FROM annotations WHERE book_id=? ORDER BY created_at", (book_id,)
+    )
+    rows = await cur.fetchall()
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["emojis"] = json.loads(d["emojis"])
+        result.append(d)
+    return result
+
+
+# ─── Images ───────────────────────────────────────────────────────────────────
+
+async def insert_image(db: aiosqlite.Connection, book_id: int, para_hash: str,
+                        mode: str, prompt: str, file_path: str) -> int:
+    cur = await db.execute(
+        "INSERT INTO images (book_id, para_hash, mode, prompt, file_path) VALUES (?,?,?,?,?)",
+        (book_id, para_hash, mode, prompt, file_path),
+    )
+    await db.commit()
+    return cur.lastrowid
+
+
+# ─── Chapter Visuals (cached auto-generated images) ─────────────────────────
+
+async def save_chapter_visuals(db: aiosqlite.Connection, book_id: int,
+                                chapter_num: int, visuals: list) -> None:
+    """Cache auto-generated visual results for a chapter."""
+    await db.execute(
+        """INSERT OR REPLACE INTO chapter_visuals (book_id, chapter_num, visuals_json)
+           VALUES (?, ?, ?)""",
+        (book_id, chapter_num, json.dumps(visuals)),
+    )
+    await db.commit()
+
+
+async def list_chapter_images(db: aiosqlite.Connection, book_id: int,
+                               chapter_num: int) -> list:
+    """Return cached auto-generated visuals for a chapter."""
+    cur = await db.execute(
+        "SELECT visuals_json FROM chapter_visuals WHERE book_id=? AND chapter_num=?",
+        (book_id, chapter_num),
+    )
+    row = await cur.fetchone()
+    if row:
+        return json.loads(row["visuals_json"])
+    return []
+
+
+# ─── Gallery ──────────────────────────────────────────────────────────────────
+
+async def upsert_gallery_entity(db: aiosqlite.Connection, book_id: int, entity_name: str,
+                                 entity_type: str, image_path: str,
+                                 para_hash: str, bio: Optional[str] = None) -> None:
+    cur = await db.execute(
+        "SELECT id, appearances_json FROM gallery WHERE book_id=? AND entity_name=?",
+        (book_id, entity_name),
+    )
+    row = await cur.fetchone()
+    if row:
+        appearances = json.loads(row["appearances_json"])
+        if para_hash not in appearances:
+            appearances.append(para_hash)
+        await db.execute(
+            "UPDATE gallery SET appearances_json=?, image_path=? WHERE id=?",
+            (json.dumps(appearances), image_path, row["id"]),
+        )
+    else:
+        await db.execute(
+            "INSERT INTO gallery (book_id, entity_name, entity_type, image_path, appearances_json, bio) VALUES (?,?,?,?,?,?)",
+            (book_id, entity_name, entity_type, image_path, json.dumps([para_hash]), bio),
+        )
+    await db.commit()
+
+
+# ─── Chat History ─────────────────────────────────────────────────────────────
+
+async def insert_chat_message(db: aiosqlite.Connection, book_id: int, session_id: str,
+                               role: str, content: str,
+                               tool_calls: Optional[list] = None) -> int:
+    cur = await db.execute(
+        "INSERT INTO chat_history (book_id, session_id, role, content, tool_calls_json) VALUES (?,?,?,?,?)",
+        (book_id, session_id, role, content,
+         json.dumps(tool_calls) if tool_calls else None),
+    )
+    await db.commit()
+    return cur.lastrowid
+
+
+async def get_chat_history(db: aiosqlite.Connection, book_id: int,
+                            session_id: str, limit: int = 20) -> List[dict]:
+    cur = await db.execute(
+        "SELECT * FROM chat_history WHERE book_id=? AND session_id=? ORDER BY created_at DESC LIMIT ?",
+        (book_id, session_id, limit),
+    )
+    rows = await cur.fetchall()
+    return list(reversed([dict(r) for r in rows]))
+
+
+# ─── Quiz Results ─────────────────────────────────────────────────────────────
+
+async def insert_quiz_result(db: aiosqlite.Connection, book_id: int, chapter_id: int,
+                              score: int, total: int, answers: list) -> int:
+    cur = await db.execute(
+        "INSERT INTO quiz_results (book_id, chapter_id, score, total, answers_json) VALUES (?,?,?,?,?)",
+        (book_id, chapter_id, score, total, json.dumps(answers)),
+    )
+    await db.commit()
+    return cur.lastrowid

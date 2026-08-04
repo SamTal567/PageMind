@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+pymupdf
+aiosqlite
+python-multipart
+google-genai
+pydantic
+python-dotenv
+httpx
+sqlite-vec
+
