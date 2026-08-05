@@ -34,12 +34,13 @@ If a new AI agent is picking up this project, here is the current state of the c
   - Reading progress is tracked via `localStorage` (bookmarks).
   - The backend gracefully handles API Rate Limits (HTTP 429) and upstream provider errors (502/503) from AI models without crashing the UI.
   - The UI uses toast notifications for 429 errors and features polished micro-interactions (frosted glass toolbars).
-- **AI Abstraction**: We built a `BaseAIProvider`, `GeminiProvider`, and `OpenAIProvider` with a `ProviderRegistry` for seamless runtime model switching.
+- **AI Abstraction & OpenAI `gpt-4o-mini`**: Primary AI provider switched to **OpenAI `gpt-4o-mini`** (ultra-affordable at $0.15/1M input tokens). Seamless provider switching via `ProviderRegistry`.
+- **Task 5 (AI Word Deck & `ts-fsrs` Spaced Repetition)**: Fully operational with live OpenAI contextual definitions, context sentence clamping (~200 chars), fallback cache validation, 3D flip card layout, smooth scrollable side panel, and `ts-fsrs` memory rating buttons (`Again`, `Hard`, `Good`, `Easy`).
 
 ### 🚀 Immediate Next Priorities
-1. **Implement Task 5: AI Word Deck & `FSRS.js` Spaced Repetition**: Contextual definition API (`POST /words/define`) + FSRS algorithm for flashcard deck.
-2. **Implement Task 6: AI Scene Visualizer**: Image prompt generation & visual rendering.
-3. **Implement Task 10: RAG Chatbot Sidebar**: `sqlite-vec` vector similarity search across paragraph embeddings.
+1. **Implement Task 6: AI Scene Visualizer**: Image prompt generation & visual rendering (DALL-E 3 / Imagen 3).
+2. **Implement Task 7: Slang & Idioms Scanner**: Scan chapter for obscure idioms with Instagram-story card deck.
+3. **Implement Task 10: RAG Chatbot Sidebar**: `sqlite-vec` vector similarity search across paragraph embeddings using `text-embedding-3-small`.
 
 ---
 
