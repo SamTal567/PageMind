@@ -24,7 +24,7 @@ function formatTime(isoString) {
 }
 
 export default function Chatbot({ bookId }) {
-  const { isChatOpen, toggleChat } = useUiStore()
+  const { isChatOpen, isWordDeckOpen, toggleChat } = useUiStore()
   const currentBook = useBookStore((s) => s.currentBook)
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
@@ -73,9 +73,7 @@ export default function Chatbot({ bookId }) {
         time: new Date().toISOString(),
       }])
     } catch (err) {
-      const errMsg = err.message?.includes('502') || err.message?.includes('Gemini')
-        ? 'AI features require a Gemini API key. Add GEMINI_API_KEY to backend/.env'
-        : `Sorry, something went wrong: ${err.message}`
+      const errMsg = `Sorry, something went wrong: ${err.message}`
       setMessages((m) => [...m, {
         role: 'assistant',
         content: errMsg,
@@ -88,15 +86,17 @@ export default function Chatbot({ bookId }) {
 
   return (
     <>
-      {/* Float toggle button */}
-      <button
-        className={styles.toggle}
-        onClick={toggleChat}
-        aria-label={isChatOpen ? 'Close reading companion' : 'Open reading companion'}
-        aria-expanded={isChatOpen}
-      >
-        <IconChat />
-      </button>
+      {/* Float toggle button - hidden when word deck panel is open so it doesn't block cards */}
+      {!isWordDeckOpen && (
+        <button
+          className={styles.toggle}
+          onClick={toggleChat}
+          aria-label={isChatOpen ? 'Close reading companion' : 'Open reading companion'}
+          aria-expanded={isChatOpen}
+        >
+          <IconChat />
+        </button>
+      )}
 
       {/* Sidebar panel */}
       <aside

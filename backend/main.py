@@ -475,39 +475,48 @@ async def get_chapter_visuals(book_id: int, chapter_num: int, db=Depends(get_db)
 @app.post("/word/define", response_model=WordCard, tags=["vocabulary"])
 async def define_word(req: WordDefineRequest, db=Depends(get_db)):
     """Add a word to the deck with AI-generated definition, examples, and POS. Uses ai_cache."""
-    cache_key = f"word_def_{req.word.lower().strip()}"
-    cached_str = await database.get_ai_cache(db, cache_key)
+    clean_word = req.word.strip()
+    clean_sentence = (req.sentence or "").strip()
+    if len(clean_sentence) > 300:
+        clean_sentence = clean_sentence[:300] + "..."
+
+    cache_key = f"word_def_{clean_word.lower()}"
+    cached_data = await database.get_ai_cache(db, cache_key)
     
-    if cached_str:
-        try:
-            data = json.loads(cached_str)
-        except Exception:
-            data = None
-    else:
-        data = None
+    data = None
+    if isinstance(cached_data, dict):
+        def_text = cached_data.get("definition", "")
+        if def_text and not def_text.startswith("Definition for "):
+            data = cached_data
 
     if not data:
         provider = get_provider()
         prompt = (
-            f"Provide a concise dictionary definition and context breakdown for the word '{req.word}' "
-            f"as used in this sentence: \"{req.sentence}\".\n"
-            "Return strictly a JSON object with this structure:\n"
+            f"Provide a clear, concise dictionary definition and context breakdown for the word '{clean_word}' "
+            f"as used in this context: \"{clean_sentence}\".\n"
+            "Return strictly a JSON object with this exact structure:\n"
             "{\n"
-            "  \"definition\": \"concise definition\",\n"
-            "  \"part_of_speech\": \"noun/verb/adj/etc\",\n"
-            "  \"examples\": [\"example 1\", \"example 2\"]\n"
+            "  \"definition\": \"clear, accurate definition\",\n"
+            "  \"part_of_speech\": \"noun/verb/adjective/adverb\",\n"
+            "  \"examples\": [\"example sentence 1\", \"example sentence 2\"]\n"
             "}"
         )
         try:
             data = await provider.generate_json(prompt)
-            if isinstance(data, dict):
-                await database.set_ai_cache(db, cache_key, json.dumps(data))
+            if isinstance(data, dict) and data.get("definition") and not data.get("definition").startswith("Definition for "):
+                await database.set_ai_cache(db, cache_key, "vocabulary", data)
+            else:
+                data = {
+                    "definition": f"Definition for {clean_word}",
+                    "part_of_speech": "noun",
+                    "examples": [clean_sentence]
+                }
         except Exception as e:
             # Fallback if AI provider fails
             data = {
-                "definition": f"Definition for {req.word}",
+                "definition": f"Definition for {clean_word}",
                 "part_of_speech": "noun",
-                "examples": [req.sentence]
+                "examples": [clean_sentence]
             }
 
     chapter_row_id = await database.resolve_chapter_id(db, req.book_id, req.chapter_id)
@@ -516,21 +525,21 @@ async def define_word(req: WordDefineRequest, db=Depends(get_db)):
         db,
         book_id=req.book_id,
         chapter_id=chapter_row_id,
-        word=req.word,
-        definition=data.get("definition", ""),
-        part_of_speech=data.get("part_of_speech"),
-        book_sentence=req.sentence,
-        examples=data.get("examples", []),
+        word=clean_word,
+        definition=data.get("definition", f"Definition for {clean_word}"),
+        part_of_speech=data.get("part_of_speech", "noun"),
+        book_sentence=clean_sentence,
+        examples=data.get("examples", [clean_sentence]),
     )
     return {
         "id": card_id,
         "book_id": req.book_id,
         "chapter_id": chapter_row_id,
-        "word": req.word,
-        "definition": data.get("definition", ""),
-        "part_of_speech": data.get("part_of_speech"),
-        "book_sentence": req.sentence,
-        "examples": data.get("examples", []),
+        "word": clean_word,
+        "definition": data.get("definition", f"Definition for {clean_word}"),
+        "part_of_speech": data.get("part_of_speech", "noun"),
+        "book_sentence": clean_sentence,
+        "examples": data.get("examples", [clean_sentence]),
         "correct_count": 0,
         "wrong_count": 0,
         "due": None,

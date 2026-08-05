@@ -186,7 +186,7 @@ export default function WordDeck({ bookId }) {
   return (
     <section className={styles.deck} aria-label="Word deck">
       <div className={styles.deckHeader}>
-        <span className={styles.deckCount}>{cards.length} word{cards.length !== 1 ? 's' : ''}</span>
+        <span className={styles.deckCount}>{cards.length} word{cards.length !== 1 ? 's' : ''} saved</span>
         <button
           className={styles.quizBtn}
           onClick={handleQuiz}
@@ -199,6 +199,10 @@ export default function WordDeck({ bookId }) {
         {cards.map((card) => {
           const dueStatus = getDueStatus(card)
           const isDue = dueStatus === 'Due Now' || dueStatus === 'Due Today'
+          const sentenceSnippet = card.book_sentence
+            ? (card.book_sentence.length > 110 ? card.book_sentence.slice(0, 110) + '…' : card.book_sentence)
+            : ''
+
           return (
             <div
               key={card.id}
@@ -218,15 +222,25 @@ export default function WordDeck({ bookId }) {
                 <span className={`${styles.dueBadge} ${isDue ? styles.dueBadgeActive : ''}`}>
                   {dueStatus}
                 </span>
+                <span className={styles.flipHint}>Click to flip ↺</span>
               </div>
+
               <div className={styles.back}>
                 <div className={styles.cardBackContent}>
-                  <div>
+                  <div className={styles.cardBackHeader}>
+                    <span className={styles.cardBackWord}>{card.word}</span>
+                    {card.part_of_speech && <span className={styles.cardBackPos}>{card.part_of_speech}</span>}
+                  </div>
+
+                  <div className={styles.cardBackBody}>
                     <p className={styles.definition}>{card.definition}</p>
-                    {card.book_sentence && (
-                      <p className={styles.sentence}>"{card.book_sentence}"</p>
+                    {sentenceSnippet && (
+                      <blockquote className={styles.sentence}>
+                        "{sentenceSnippet}"
+                      </blockquote>
                     )}
                   </div>
+
                   {/* FSRS Rating Buttons */}
                   <div className={styles.fsrsBar}>
                     <button

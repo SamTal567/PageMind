@@ -402,15 +402,32 @@ async def list_highlights(db: aiosqlite.Connection, book_id: int,
 async def insert_word_card(db: aiosqlite.Connection, book_id: int, chapter_id: int,
                             word: str, definition: str, part_of_speech: Optional[str],
                             book_sentence: str, examples: list) -> int:
-    cur = await db.execute(
-        """INSERT INTO word_deck
-           (book_id, chapter_id, word, definition, part_of_speech, book_sentence, examples)
-           VALUES (?,?,?,?,?,?,?)""",
-        (book_id, chapter_id, word, definition, part_of_speech,
-         book_sentence, json.dumps(examples)),
-    )
-    await db.commit()
-    return cur.lastrowid
+    cur = await db.execute("SELECT id FROM word_deck WHERE book_id=? AND lower(word)=lower(?)", (book_id, word.strip()))
+    row = await cur.fetchone()
+    if row:
+        word_id = row["id"]
+        await db.execute(
+            """UPDATE word_deck SET
+               chapter_id = ?,
+               definition = ?,
+               part_of_speech = ?,
+               book_sentence = ?,
+               examples = ?
+               WHERE id = ?""",
+            (chapter_id, definition, part_of_speech, book_sentence, json.dumps(examples), word_id),
+        )
+        await db.commit()
+        return word_id
+    else:
+        cur = await db.execute(
+            """INSERT INTO word_deck
+               (book_id, chapter_id, word, definition, part_of_speech, book_sentence, examples)
+               VALUES (?,?,?,?,?,?,?)""",
+            (book_id, chapter_id, word, definition, part_of_speech,
+             book_sentence, json.dumps(examples)),
+        )
+        await db.commit()
+        return cur.lastrowid
 
 
 async def list_word_cards(db: aiosqlite.Connection, book_id: int) -> List[dict]:

@@ -1,5 +1,11 @@
 .deck {
-  padding: 1.5rem;
+  padding: 1.25rem 1.25rem 6rem;
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pm-color-border) transparent;
 }
 
 .title {
@@ -7,27 +13,31 @@
   font-size: var(--pm-font-size-xl);
   font-weight: 400;
   color: var(--pm-color-text-primary);
-  margin-bottom: 1.5rem;
+  margin-bottom: 1.25rem;
 }
 
 .grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  width: 100%;
 }
 
 .card {
-  height: 160px;
+  min-height: 220px;
   position: relative;
   cursor: pointer;
-  border-radius: var(--pm-radius-md);
+  border-radius: var(--pm-radius-lg);
   border: 1px solid var(--pm-color-border);
-  perspective: 800px;
-  transition: box-shadow var(--pm-transition-fast);
+  perspective: 1000px;
+  transition: box-shadow var(--pm-transition-fast), border-color var(--pm-transition-fast);
+  box-shadow: var(--pm-shadow-sm);
+  background: var(--pm-color-surface);
 }
 
 .card:hover {
   box-shadow: var(--pm-shadow-md);
+  border-color: var(--pm-color-accent);
 }
 
 .front,
@@ -40,17 +50,19 @@
   align-items: center;
   justify-content: center;
   padding: 1.25rem;
-  border-radius: var(--pm-radius-md);
-  transition: transform 0.5s ease;
+  border-radius: var(--pm-radius-lg);
+  transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow: hidden;
 }
 
 .front {
-  background: var(--pm-color-bg-secondary);
+  background: var(--pm-color-surface);
 }
 
 .back {
-  background: var(--pm-color-surface);
+  background: var(--pm-color-bg-secondary);
   transform: rotateY(180deg);
+  border: 1px solid var(--pm-color-border);
 }
 
 .flipped .front {
@@ -72,10 +84,11 @@
   font-family: var(--pm-font-body);
   font-size: var(--pm-font-size-xs);
   color: var(--pm-color-text-muted);
+  font-weight: 500;
 }
 
 .quizBtn {
-  padding: 0.4rem 1rem;
+  padding: 0.45rem 1rem;
   background: var(--pm-color-accent);
   color: var(--pm-color-bg);
   border-radius: var(--pm-radius-md);
@@ -84,18 +97,187 @@
   font-weight: 600;
   cursor: pointer;
   transition: opacity var(--pm-transition-fast);
+  border: none;
 }
 
 .quizBtn:hover {
-  opacity: 0.85;
+  opacity: 0.88;
 }
 
 .quizBtn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
+/* ─── Card Front Details ─────────────────────────────────────────────────── */
+
+.word {
+  font-family: var(--pm-font-display);
+  font-size: 26px;
+  font-weight: 400;
+  color: var(--pm-color-text-primary);
+  text-align: center;
+  line-height: 1.2;
+}
+
+.pos {
+  font-size: 13px;
+  color: var(--pm-color-text-muted);
+  margin-top: 0.35rem;
+  font-style: italic;
+  font-family: var(--pm-font-body);
+}
+
+.flipHint {
+  font-size: 11px;
+  color: var(--pm-color-text-muted);
+  margin-top: 0.75rem;
+  opacity: 0.7;
+  font-family: var(--pm-font-sans);
+}
+
+.dueBadge {
+  font-family: var(--pm-font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: var(--pm-color-bg-secondary);
+  color: var(--pm-color-text-muted);
+  margin-top: 0.5rem;
+}
+
+.dueBadgeActive {
+  background: rgba(229, 62, 62, 0.15);
+  color: #E53E3E;
+}
+
+/* ─── Card Back Details ─────────────────────────────────────────────────── */
+
+.cardBackContent {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  width: 100%;
+  gap: 0.5rem;
+}
+
+.cardBackHeader {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--pm-color-border);
+  padding-bottom: 0.35rem;
+}
+
+.cardBackWord {
+  font-family: var(--pm-font-display);
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--pm-color-text-primary);
+}
+
+.cardBackPos {
+  font-family: var(--pm-font-body);
+  font-size: 12px;
+  font-style: italic;
+  color: var(--pm-color-text-muted);
+}
+
+.cardBackBody {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.4rem;
+  overflow: hidden;
+}
+
+.definition {
+  font-family: var(--pm-font-body);
+  font-size: 13px;
+  color: var(--pm-color-text-primary);
+  line-height: 1.45;
+  margin: 0;
+}
+
+.sentence {
+  font-family: var(--pm-font-body);
+  font-size: 12px;
+  color: var(--pm-color-text-muted);
+  font-style: italic;
+  line-height: 1.35;
+  margin: 0;
+  padding-left: 0.5rem;
+  border-left: 2px solid var(--pm-color-accent);
+}
+
+/* ─── FSRS Spaced Repetition Rating Buttons ─────────────────────────────── */
+
+.fsrsBar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  width: 100%;
+  margin-top: auto;
+}
+
+.fsrsBtn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--pm-color-border);
+  background: var(--pm-color-surface);
+  font-family: var(--pm-font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  line-height: 1.2;
+}
+
+.fsrsBtn:hover {
+  transform: translateY(-1px);
+}
+
+.fsrsBtnAgain {
+  color: #E53E3E;
+}
+.fsrsBtnAgain:hover {
+  background: rgba(229, 62, 62, 0.12);
+  border-color: #E53E3E;
+}
+
+.fsrsBtnHard {
+  color: #DD6B20;
+}
+.fsrsBtnHard:hover {
+  background: rgba(221, 107, 32, 0.12);
+  border-color: #DD6B20;
+}
+
+.fsrsBtnGood {
+  color: #38A169;
+}
+.fsrsBtnGood:hover {
+  background: rgba(56, 161, 105, 0.12);
+  border-color: #38A169;
+}
+
+.fsrsBtnEasy {
+  color: #3182CE;
+}
+.fsrsBtnEasy:hover {
+  background: rgba(49, 130, 206, 0.12);
+  border-color: #3182CE;
+}
+
 /* ─── Quiz view ────────────────────────────────────────────────────────── */
+
 .quizHeader {
   display: flex;
   align-items: center;
@@ -179,119 +361,6 @@
   font-family: var(--pm-font-body);
   font-size: var(--pm-font-size-sm);
   color: var(--pm-color-text-muted);
-}
-
-.word {
-  font-family: var(--pm-font-display);
-  font-size: 28px;
-  font-weight: 400;
-  color: var(--pm-color-text-primary);
-}
-
-.pos {
-  font-size: var(--pm-font-size-xs);
-  color: var(--pm-color-text-muted);
-  margin-top: 0.25rem;
-  font-style: italic;
-}
-
-.definition {
-  font-size: var(--pm-font-size-sm);
-  color: var(--pm-color-text-primary);
-  line-height: 1.5;
-  text-align: center;
-}
-
-.sentence {
-  font-size: var(--pm-font-size-xs);
-  color: var(--pm-color-text-muted);
-  font-style: italic;
-  margin-top: 0.5rem;
-  text-align: center;
-  line-height: 1.4;
-}
-
-/* ─── FSRS Spaced Repetition Rating Buttons ─────────────────────────────── */
-.cardBackContent {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  height: 100%;
-  width: 100%;
-}
-
-.fsrsBar {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
-  width: 100%;
-  margin-top: 0.5rem;
-}
-
-.fsrsBtn {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 4px 2px;
-  border-radius: 6px;
-  border: 1px solid var(--pm-color-border);
-  background: var(--pm-color-bg-secondary);
-  font-family: var(--pm-font-sans);
-  font-size: 10px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
-  line-height: 1.2;
-}
-
-.fsrsBtnAgain {
-  color: #E53E3E;
-}
-.fsrsBtnAgain:hover {
-  background: rgba(229, 62, 62, 0.12);
-  border-color: #E53E3E;
-}
-
-.fsrsBtnHard {
-  color: #DD6B20;
-}
-.fsrsBtnHard:hover {
-  background: rgba(221, 107, 32, 0.12);
-  border-color: #DD6B20;
-}
-
-.fsrsBtnGood {
-  color: #38A169;
-}
-.fsrsBtnGood:hover {
-  background: rgba(56, 161, 105, 0.12);
-  border-color: #38A169;
-}
-
-.fsrsBtnEasy {
-  color: #3182CE;
-}
-.fsrsBtnEasy:hover {
-  background: rgba(49, 130, 206, 0.12);
-  border-color: #3182CE;
-}
-
-.dueBadge {
-  font-family: var(--pm-font-sans);
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--pm-color-bg-secondary);
-  color: var(--pm-color-text-muted);
-  margin-top: 0.25rem;
-}
-
-.dueBadgeActive {
-  background: rgba(229, 62, 62, 0.15);
-  color: #E53E3E;
 }
 
 .empty {
