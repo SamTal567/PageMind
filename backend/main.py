@@ -14,6 +14,9 @@ from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
+import logging
+
+log = logging.getLogger(__name__)
 
 dotenv_path = Path(__file__).resolve().parent.parent / ".env"
 if dotenv_path.exists():
@@ -23,6 +26,7 @@ else:
 
 import db as database
 import gemini
+import rag
 import parser as pdf_parser
 from ai_provider.registry import get_provider, set_provider, get_config as get_ai_config
 
@@ -570,7 +574,7 @@ async def list_word_cards(book_id: int, db=Depends(get_db)):
 
 @app.post("/quiz/generate", response_model=QuizResponse, tags=["ai"])
 async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
-    """Generate chapter quiz questions using Gemini Flash."""
+    """Generate chapter quiz questions using active AI provider."""
     chapter = await database.get_chapter_text(db, req.book_id, req.chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found")
@@ -578,12 +582,23 @@ async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
     words_raw = await database.list_word_cards(db, req.book_id)
     vocab = [w["word"] for w in words_raw if w["chapter_id"] == req.chapter_id]
 
+    provider = get_provider()
+    words_str = ", ".join(vocab) if vocab else "none"
+    prompt = (
+        "You are an educational quiz generator for a literary reading app. "
+        "Given a chapter text and vocabulary words, generate 5 quiz questions as JSON.\n"
+        f"Vocabulary words: {words_str}\n\n"
+        f"Chapter text (excerpt):\n{chapter['text_content'][:4000]}\n\n"
+        'Format strictly as JSON: {"questions": [{"question": "...", "options": ["A","B","C","D"], "answer": "correct option"}]}'
+    )
     try:
-        result = await gemini.generate_quiz(chapter["text_content"], vocab)
+        result = await provider.generate_json(prompt)
+        if isinstance(result, dict) and "questions" in result:
+            return result
+        return {"questions": []}
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Gemini error: {e}")
-
-    return result
+        log.error("Quiz generation error: %s", e)
+        raise HTTPException(status_code=502, detail=f"AI Provider error: {e}")
 
 
 # ─── Slang Scanner ────────────────────────────────────────────────────────────
@@ -595,12 +610,20 @@ async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found")
 
+    provider = get_provider()
+    prompt = (
+        "You are a cultural language expert. Scan this chapter excerpt for slang, idioms, and colloquialisms.\n"
+        f"Chapter text:\n{chapter['text_content'][:4000]}\n\n"
+        'Return strictly JSON: {"phrases": [{"phrase": "...", "literal_meaning": "...", "actual_meaning": "...", "examples": ["ex 1", "ex 2"]}]}'
+    )
     try:
-        result = await gemini.scan_slang(chapter["text_content"])
+        result = await provider.generate_json(prompt)
+        if isinstance(result, dict) and "phrases" in result:
+            return result
+        return {"phrases": []}
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Gemini error: {e}")
-
-    return result
+        log.error("Slang scan error: %s", e)
+        raise HTTPException(status_code=502, detail=f"AI Provider error: {e}")
 
 
 # ─── Chatbot ──────────────────────────────────────────────────────────────────
@@ -608,40 +631,55 @@ async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
 @app.post("/chat", response_model=ChatResponse, tags=["ai"])
 async def chat(req: ChatRequest, db=Depends(get_db)):
     """
-    Proxy a chat message to Gemini Flash with full book context injected.
-    Saves the exchange to chat_history.
+    RAG-powered Reading Companion Chatbot.
+    Retrieves top semantically matching paragraph chunks via sqlite-vec,
+    packages full book context, and queries active AI provider (gpt-4o-mini).
     """
     book = await database.get_book(db, req.book_id)
     if not book:
         raise HTTPException(status_code=404, detail="Book not found")
 
     history = await database.get_chat_history(db, req.book_id, req.session_id)
-
     chapter_num = book.get("progress_chapter", 1) or 1
     chapter = await database.get_chapter_text(db, req.book_id, chapter_num)
     chapter_title = chapter.get("title", f"Chapter {chapter_num}") if chapter else f"Chapter {chapter_num}"
 
-    system = gemini.build_chat_system_prompt(
-        book_title=book["title"],
-        author=book.get("author") or "Unknown",
-        chapter_num=chapter_num,
-        chapter_title=chapter_title,
+    # Perform lightweight RAG vector search
+    retrieved_chunks = await rag.search_vector_chunks(db, req.book_id, req.message, limit=4)
+    context_str = ""
+    if retrieved_chunks:
+        context_blocks = [f"[{i+1}] {c['text']}" for i, c in enumerate(retrieved_chunks)]
+        context_str = "\n\nRELEVANT BOOK PASSAGES (RAG RETRIEVED):\n" + "\n\n".join(context_blocks)
+
+    system_prompt = (
+        f'You are PageMind, a warm, intelligent reading companion for the book "{book["title"]}" by {book.get("author", "Unknown")}.\n'
+        f'The user is currently reading Chapter {chapter_num}: "{chapter_title}".\n'
+        f'{context_str}\n\n'
+        "Instructions:\n"
+        "- Answer the user's question accurately using the relevant book passages and your literary knowledge.\n"
+        "- Be warm, engaging, and concise (2-4 paragraphs maximum).\n"
+        "- If referencing book details, explain them naturally.\n"
+        "- Do not spoil major unread plot points unless explicitly asked."
     )
 
-    # Build message history for Gemini
+    # Format conversation history for provider
     messages = [
-        {"role": "user" if m["role"] == "user" else "model", "parts": [m["content"]]}
+        {"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]}
         for m in history
     ]
-    messages.append({"role": "user", "parts": [req.message]})
+    messages.append({"role": "user", "content": req.message})
 
+    # Save user message to database
     await database.insert_chat_message(db, req.book_id, req.session_id, "user", req.message)
 
+    provider = get_provider()
     try:
-        reply = await gemini.chat(messages, system)
+        reply = await provider.chat(messages, system=system_prompt)
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Gemini error: {e}")
+        log.error("Chatbot provider error: %s", e)
+        raise HTTPException(status_code=502, detail=f"AI Provider error: {e}")
 
+    # Save assistant response to database
     await database.insert_chat_message(db, req.book_id, req.session_id, "assistant", reply)
     return {"role": "assistant", "content": reply}
 
