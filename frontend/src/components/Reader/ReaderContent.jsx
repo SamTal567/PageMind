@@ -156,8 +156,10 @@ export default function ReaderContent({
                     <InlineVisual
                       imageUrl={vis.image_url}
                       prompt={vis.prompt}
+                      isAuto={vis.is_auto}
                     />
                   )}
+
                 </div>
               )
             })}

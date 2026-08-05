@@ -67,18 +67,18 @@ async def search_vector_chunks(db: aiosqlite.Connection, book_id: int, query: st
         return []
 
     try:
-        # sqlite-vec KNN search
+        # sqlite-vec KNN search (requires k = ? constraint)
         cur = await db.execute(
             """SELECT v.para_hash, v.distance, p.text
                FROM docs_vec v
                JOIN paragraphs p ON v.para_hash = p.para_hash
-               WHERE v.embedding MATCH ? AND v.book_id = ?
-               ORDER BY v.distance
-               LIMIT ?""",
-            (query_vec_json, book_id, limit),
+               WHERE v.embedding MATCH ? AND v.k = ? AND v.book_id = ?
+               ORDER BY v.distance""",
+            (query_vec_json, limit, book_id),
         )
         rows = await cur.fetchall()
         return [dict(r) for r in rows]
+
     except Exception as e:
         log.warning("Vector similarity search failed (fallback to text search): %s", e)
         # Fallback keyword match if vector extension fails or is unindexed

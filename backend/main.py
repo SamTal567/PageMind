@@ -28,6 +28,7 @@ import db as database
 import gemini
 import rag
 import parser as pdf_parser
+import services.image_service as image_service
 from ai_provider.registry import get_provider, set_provider, get_config as get_ai_config
 
 from models import (
@@ -77,6 +78,8 @@ app.add_middleware(
 
 # Serve generated images as static files
 app.mount("/images", StaticFiles(directory=IMAGES_DIR, check_dir=False), name="images")
+app.mount("/storage/images", StaticFiles(directory=IMAGES_DIR, check_dir=False), name="storage_images")
+
 
 # Serve PDF files for the native canvas reader
 app.mount("/files", StaticFiles(directory=BOOKS_DIR, check_dir=False), name="files")
@@ -362,116 +365,52 @@ async def list_annotations(book_id: int, db=Depends(get_db)):
 
 # ─── Visualizer ───────────────────────────────────────────────────────────────
 
-@app.post("/visualize", response_model=VisualizeResponse, tags=["ai"])
-async def visualize(req: VisualizeRequest, db=Depends(get_db)):
+# ─── Visualizer & Auto Scene Generator ───────────────────────────────────────
+
+@app.post("/visualize", response_model=VisualizeResponse, tags=["visualizer"])
+async def visualize_scene(req: VisualizeRequest, db=Depends(get_db)):
     """
-    Generate an image for the selected passage.
-    1. Gemini Flash turns the passage into a cinematic image prompt.
-    2. Gemini image generation renders the image.
-    3. Image saved to disk; URL returned.
+    Generate or retrieve a FLUX image visualization for a passage.
+    Synthesizes context (passage + adjacent paragraphs + RAG vector search),
+    generates a dense FLUX prompt via gpt-4o-mini, renders FLUX image, and caches in SQLite.
     """
     try:
-        image_prompt = await gemini.build_image_prompt(req.selected_text, req.mode)
+        res = await image_service.visualize_passage(
+            db, req.book_id, req.selected_text, req.para_hash, req.mode
+        )
+        return {
+            "image_url": res["image_url"],
+            "prompt": res["prompt"],
+            "mode": res["mode"],
+            "para_hash": res["para_hash"],
+        }
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Prompt generation failed: {e}")
-
-    output_path = f"{IMAGES_DIR}/{req.book_id}/{req.para_hash}.jpg"
-    try:
-        await gemini.generate_image(image_prompt, output_path)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Image generation failed: {e}")
-
-    await database.insert_image(db, req.book_id, req.para_hash, req.mode, image_prompt, output_path)
-
-    image_url = f"/images/{req.book_id}/{req.para_hash}.jpg"
-    return {
-        "image_url": image_url,
-        "prompt": image_prompt,
-        "mode": req.mode,
-        "para_hash": req.para_hash,
-    }
+        log.error("Failed to generate visual scene: %s", e)
+        raise HTTPException(status_code=500, detail=f"Failed to generate visualization: {str(e)}")
 
 
-# ─── Auto-Suggest Visuals ────────────────────────────────────────────────────
-
-@app.post("/books/{book_id}/chapters/{chapter_num}/suggest-visuals", tags=["ai"])
-async def suggest_visuals(book_id: int, chapter_num: int, db=Depends(get_db)):
+@app.post("/books/{book_id}/chapters/{chapter_num}/auto-visualize", tags=["visualizer"])
+@app.post("/books/{book_id}/chapters/{chapter_num}/suggest-visuals", tags=["visualizer"])
+async def auto_visualize_chapter(book_id: int, chapter_num: int, db=Depends(get_db)):
     """
-    Use Gemini to pick the 2-3 most vivid paragraphs, generate images for them,
-    and return the results with para_index so the frontend can place them inline.
+    Automatically scan a chapter when user moves to it, pick top 1-2 visual scenes,
+    generate FLUX artwork, and cache results in SQLite.
     """
-    chapter = await database.get_chapter_text(db, book_id, chapter_num)
-    if not chapter:
-        raise HTTPException(status_code=404, detail="Chapter not found")
-
-    text = chapter["text_content"]
-    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
-
-    # Check if images already exist for this chapter
-    existing = await database.list_chapter_images(db, book_id, chapter_num)
-    if existing:
-        return {"images": existing}
-
     try:
-        # Ask Gemini to pick visually vivid paragraphs
-        prompt = "Here is a chapter of a book. Pick the 3 most visually vivid paragraphs (e.g. scenery, action, striking character descriptions) to generate illustrations for.\n\n"
-        for i, p in enumerate(paragraphs):
-            prompt += f"[{i}] {p[:200]}...\n" # Truncate to save tokens
-            
-        system_instruction = "You are an art director. Return strictly a JSON array of objects like this: [{'index': int, 'reason': str}]."
-        picks = await gemini.generate_json(prompt, system=system_instruction)
-        
-        # Ensure it's a list
-        if not isinstance(picks, list):
-            if isinstance(picks, dict) and "picks" in picks:
-                picks = picks["picks"]
-            else:
-                picks = []
-                
+        visuals = await image_service.auto_visualize_chapter(db, book_id, chapter_num)
+        return {"images": visuals}
     except Exception as e:
-        import logging
-        error_msg = str(e)
-        logging.getLogger(__name__).warning("suggest-visuals failed: %s", error_msg)
-        if "429" in error_msg or "RESOURCE_EXHAUSTED" in error_msg:
-            raise HTTPException(status_code=429, detail="Gemini rate limit exceeded. Please wait a minute and try again.")
-        # Instead of 502, return empty images so the UI doesn't break
+        log.error("Failed auto chapter visualization: %s", e)
+        # Return empty images list on error so reading experience is non-blocking
         return {"images": []}
 
-    results = []
-    for pick in picks[:3]:
-        idx = pick.get("index", 0)
-        if idx < 0 or idx >= len(paragraphs):
-            continue
-        para_text = paragraphs[idx]
-        para_hash = f"ch{chapter_num}_p{idx}"
 
-        try:
-            image_prompt = await gemini.build_image_prompt(para_text, "scene")
-            output_path = f"{IMAGES_DIR}/{book_id}/{para_hash}.jpg"
-            await gemini.generate_image(image_prompt, output_path)
-            await database.insert_image(db, book_id, para_hash, "auto", image_prompt, output_path)
-
-            results.append({
-                "para_index": idx,
-                "image_url": f"/images/{book_id}/{para_hash}.jpg",
-                "prompt": image_prompt,
-            })
-        except Exception as e:
-            import logging
-            logging.getLogger(__name__).warning("Image gen failed for para %d: %s", idx, e)
-            continue
-
-    # Cache the results
-    await database.save_chapter_visuals(db, book_id, chapter_num, results)
-
-    return {"images": results}
-
-
-@app.get("/books/{book_id}/chapters/{chapter_num}/visuals", tags=["ai"])
-async def get_chapter_visuals(book_id: int, chapter_num: int, db=Depends(get_db)):
-    """Return cached auto-generated visuals for a chapter."""
+@app.get("/books/{book_id}/chapters/{chapter_num}/visuals", tags=["visualizer"])
+async def list_chapter_visuals(book_id: int, chapter_num: int, db=Depends(get_db)):
+    """Return cached scene visuals for a chapter."""
     images = await database.list_chapter_images(db, book_id, chapter_num)
     return {"images": images}
+
 
 
 # ─── Word Deck ────────────────────────────────────────────────────────────────

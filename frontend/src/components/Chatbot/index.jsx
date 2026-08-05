@@ -23,6 +23,13 @@ function formatTime(isoString) {
   }
 }
 
+const QUICK_PROMPTS = [
+  '📖 Explain this chapter',
+  '🎭 Summarize key themes',
+  '👥 Who are the main characters?',
+  '💡 What is the main takeaway?'
+]
+
 export default function Chatbot({ bookId }) {
   const { isChatOpen, isWordDeckOpen, toggleChat } = useUiStore()
   const currentBook = useBookStore((s) => s.currentBook)
@@ -54,8 +61,8 @@ export default function Chatbot({ bookId }) {
       .catch(() => setHistoryLoaded(true))
   }, [isChatOpen, bookId, historyLoaded])
 
-  async function handleSend() {
-    const text = input.trim()
+  async function handleSend(textToSend) {
+    const text = (textToSend || input).trim()
     if (!text || isLoading) return
     setInput('')
     const now = new Date().toISOString()
@@ -117,9 +124,11 @@ export default function Chatbot({ bookId }) {
 
         <div className={styles.messages} role="log" aria-live="polite" aria-label="Chat messages">
           {messages.length === 0 && !isLoading && (
-            <p className={styles.empty}>
-              Ask me anything about what you're reading — characters, plot, words, themes.
-            </p>
+            <div className={styles.emptyWrap}>
+              <p className={styles.empty}>
+                Ask me anything about what you're reading — characters, plot, words, themes.
+              </p>
+            </div>
           )}
           {messages.map((msg, i) => (
             <div
@@ -140,6 +149,20 @@ export default function Chatbot({ bookId }) {
             </div>
           )}
           <div ref={bottomRef} />
+        </div>
+
+        {/* Quick action chips */}
+        <div className={styles.chipsContainer}>
+          {QUICK_PROMPTS.map((promptText, idx) => (
+            <button
+              key={idx}
+              className={styles.chip}
+              disabled={isLoading}
+              onClick={() => handleSend(promptText)}
+            >
+              {promptText}
+            </button>
+          ))}
         </div>
 
         <form
@@ -167,3 +190,4 @@ export default function Chatbot({ bookId }) {
     </>
   )
 }
+

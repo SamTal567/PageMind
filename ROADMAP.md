@@ -141,12 +141,13 @@ If a new AI agent is picking up this project, here is the current state of the c
 ---
 
 ### Task 6: AI Feature 2 — AI Scene Visualizer
-- [ ] **Subtask 6.1: Visualization API (`POST /visualize`)**
-  - [ ] Prompt AI Provider text model to output cinematic image prompt.
-  - [ ] Pass prompt to Image Provider (Imagen 3 / DALL-E 3). Save image to `/storage/images/`.
-- [ ] **Subtask 6.2: Scene Visualizer UI & Lightbox**
-  - [ ] Modal with mode cards (Scene, Character, Mood, Abstract).
-  - [ ] Render artwork inline beneath paragraph + lightbox view.
+- [x] **Subtask 6.1: Visualization API (`POST /visualize` & `POST /auto-visualize`)**
+  - [x] 3-tier context pipeline (passage + adjacent chapter paragraphs + RAG vector search) + LLM Art Director (`gpt-4o-mini`).
+  - [x] FLUX model image engine (Pollinations FLUX), zero token cost, saved to `/storage/images/` and cached in SQLite `images` and `chapter_visuals` tables.
+  - [x] Automatic chapter transition visual scene detection picking top 1-2 visual paragraphs per chapter.
+- [x] **Subtask 6.2: Scene Visualizer UI & Lightbox**
+  - [x] Modal with mode cards (`Scene`, `Character`, `Mood`, `Abstract`).
+  - [x] Render artwork inline beneath paragraphs with `"🎨 Key Scene"` badge + click-to-expand Lightbox view.
 
 ---
 
@@ -175,12 +176,13 @@ If a new AI agent is picking up this project, here is the current state of the c
 ---
 
 ### Task 10: AI Feature 6 — RAG Chatbot Sidebar
-- [ ] **Subtask 10.1: Lightweight Local RAG Retriever (`backend/rag.py`)**
-  - [ ] Query `docs_vec` virtual table in SQLite via `sqlite-vec` to return top 3–5 semantically matching paragraphs.
-- [ ] **Subtask 10.2: Chatbot API (`POST /chat`)**
-  - [ ] Package `sqlite-vec` chunks + user notes + active page into a highly token-efficient prompt payload.
-- [ ] **Subtask 10.3: Resizable Chatbot Sidebar UI**
-  - [ ] 340px floating sidebar with quick action prompt buttons ("Explain this paragraph").
+- [x] **Subtask 10.1: Lightweight Local RAG Retriever (`backend/rag.py`)**
+  - [x] Query `docs_vec` virtual table in SQLite via `sqlite-vec` to return top 3–5 semantically matching paragraphs.
+- [x] **Subtask 10.2: Chatbot API (`POST /chat`)**
+  - [x] Package `sqlite-vec` chunks + user notes + active page into a highly token-efficient prompt payload.
+- [x] **Subtask 10.3: Resizable Chatbot Sidebar UI**
+  - [x] Floating sidebar with quick action prompt buttons (*"Explain this chapter"*, *"Summarize key themes"*, *"Who are the main characters?"*).
+
 
 ---
 

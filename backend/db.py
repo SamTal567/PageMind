@@ -341,6 +341,40 @@ async def list_paragraphs(db: aiosqlite.Connection, book_id: int,
     return [dict(r) for r in rows]
 
 
+async def get_paragraph_with_context(db: aiosqlite.Connection, book_id: int,
+                                      para_hash: str) -> Optional[dict]:
+    """
+    Fetch target paragraph and surrounding paragraphs (para_index - 1, para_index + 1)
+    to build rich context for AI visualizer.
+    """
+    cur = await db.execute(
+        "SELECT * FROM paragraphs WHERE book_id=? AND para_hash=?",
+        (book_id, para_hash),
+    )
+    row = await cur.fetchone()
+    if not row:
+        return None
+    
+    target = dict(row)
+    chapter_id = target["chapter_id"]
+    para_index = target["para_index"]
+
+    cur_context = await db.execute(
+        """SELECT para_hash, para_index, text FROM paragraphs 
+           WHERE book_id=? AND chapter_id=? AND para_index BETWEEN ? AND ?
+           ORDER BY para_index""",
+        (book_id, chapter_id, max(0, para_index - 1), para_index + 1),
+    )
+    context_rows = await cur_context.fetchall()
+    context_text = "\n\n".join([r["text"] for r in context_rows])
+
+    return {
+        "target": target,
+        "context_text": context_text,
+    }
+
+
+
 # ─── AI Cache ─────────────────────────────────────────────────────────────────
 
 async def get_ai_cache(db: aiosqlite.Connection, cache_key: str) -> Optional[dict]:
@@ -569,6 +603,17 @@ async def insert_image(db: aiosqlite.Connection, book_id: int, para_hash: str,
     )
     await db.commit()
     return cur.lastrowid
+
+
+async def get_image_by_hash_mode(db: aiosqlite.Connection, book_id: int,
+                                   para_hash: str, mode: str) -> Optional[dict]:
+    cur = await db.execute(
+        "SELECT * FROM images WHERE book_id=? AND para_hash=? AND mode=? ORDER BY created_at DESC LIMIT 1",
+        (book_id, para_hash, mode),
+    )
+    row = await cur.fetchone()
+    return dict(row) if row else None
+
 
 
 # ─── Chapter Visuals (cached auto-generated images) ─────────────────────────

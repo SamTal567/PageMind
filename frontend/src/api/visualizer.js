@@ -18,3 +18,26 @@ export async function generateVisualization({ bookId, selectedText, mode, paraHa
   })
   return data
 }
+
+/**
+  * Auto-scan chapter to pick top scene paragraphs and generate FLUX illustrations.
+  * @param {number|string} bookId
+  * @param {number} chapterNum
+  * @returns {Promise<{images: Array}>}
+  */
+export async function autoVisualizeChapter(bookId, chapterNum) {
+  const { data } = await client.post(`/books/${bookId}/chapters/${chapterNum}/auto-visualize`)
+  return data?.images ?? []
+}
+
+/**
+  * Get cached scene visuals for a chapter.
+  * @param {number|string} bookId
+  * @param {number} chapterNum
+  * @returns {Promise<Array>}
+  */
+export async function getChapterVisuals(bookId, chapterNum) {
+  const { data } = await client.get(`/books/${bookId}/chapters/${chapterNum}/visuals`)
+  return data?.images ?? []
+}
+

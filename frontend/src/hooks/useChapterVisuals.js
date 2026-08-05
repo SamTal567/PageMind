@@ -6,7 +6,7 @@ import { getChapterVisuals, suggestVisuals } from '../api/visuals'
  * Returns a map of para_index → {image_url, prompt} for inline rendering.
  */
 export function useChapterVisuals(bookId, chapterNum) {
-  const [visualMap, setVisualMap] = useState({}) // { [paraIndex]: { image_url, prompt } }
+  const [visualMap, setVisualMap] = useState({}) // { [key]: { image_url, prompt, mode, is_auto } }
   const [generating, setGenerating] = useState(false)
   const requestedRef = useRef(null)
 
@@ -20,35 +20,37 @@ export function useChapterVisuals(bookId, chapterNum) {
     setVisualMap({})
     setGenerating(false)
 
+    function mapImages(images) {
+      const map = {}
+      for (const img of images) {
+        const item = {
+          image_url: img.image_url,
+          prompt: img.prompt,
+          mode: img.mode || 'scene',
+          para_hash: img.para_hash,
+          is_auto: img.is_auto,
+        }
+        if (img.para_hash) map[img.para_hash] = item
+        if (img.para_index !== undefined) map[img.para_index] = item
+      }
+      return map
+    }
+
     // 1. Try cached visuals first
     getChapterVisuals(bookId, chapterNum)
       .then((data) => {
-        const images = data.images || []
+        const images = data?.images || []
         if (images.length > 0) {
-          const map = {}
-          for (const img of images) {
-            map[img.para_index] = { image_url: img.image_url, prompt: img.prompt }
-          }
-          setVisualMap(map)
+          setVisualMap(mapImages(images))
         } else {
-          // 2. No cache — trigger generation
+          // 2. No cache — trigger auto-scan & generation
           setGenerating(true)
           suggestVisuals(bookId, chapterNum)
             .then((result) => {
-              const imgs = result.images || []
-              const map = {}
-              for (const img of imgs) {
-                map[img.para_index] = { image_url: img.image_url, prompt: img.prompt }
-              }
-              setVisualMap(map)
+              const imgs = result?.images || []
+              setVisualMap(mapImages(imgs))
             })
-            .catch((err) => {
-              if (err?.response?.status === 429) {
-                import('../store').then(({ useUiStore }) => {
-                  useUiStore.getState().addToast('Gemini rate limit exceeded. Visuals will pause.', 'error')
-                })
-              }
-            })
+            .catch(() => {})
             .finally(() => setGenerating(false))
         }
       })
@@ -57,3 +59,4 @@ export function useChapterVisuals(bookId, chapterNum) {
 
   return { visualMap, generating }
 }
+
