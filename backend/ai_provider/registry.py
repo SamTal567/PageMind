@@ -48,16 +48,17 @@ def get_provider() -> BaseAIProvider:
     """Return the currently active AI provider. Initializes default if needed."""
     global _active_provider
     if _active_provider is None:
-        # Default: use Gemini if GEMINI_API_KEY is set, else try OpenAI
-        if os.environ.get("GEMINI_API_KEY"):
-            _active_provider = _build_provider({"provider": "gemini"})
-            log.info("AI Provider initialized: Gemini (default)")
-        elif os.environ.get("OPENAI_API_KEY"):
+        if os.environ.get("OPENAI_API_KEY"):
             _active_provider = _build_provider({
                 "provider": "openai",
                 "api_key": os.environ["OPENAI_API_KEY"],
+                "text_model": os.environ.get("OPENAI_TEXT_MODEL", "gpt-4o-mini"),
+                "embedding_model": os.environ.get("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"),
             })
-            log.info("AI Provider initialized: OpenAI (default)")
+            log.info("AI Provider initialized: OpenAI (%s)", os.environ.get("OPENAI_TEXT_MODEL", "gpt-4o-mini"))
+        elif os.environ.get("GEMINI_API_KEY"):
+            _active_provider = _build_provider({"provider": "gemini"})
+            log.info("AI Provider initialized: Gemini (default)")
         else:
             # Fall back to Ollama local
             _active_provider = _build_provider({"provider": "ollama"})

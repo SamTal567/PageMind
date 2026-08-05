@@ -15,7 +15,8 @@ from google.genai import types as genai_types
 
 log = logging.getLogger(__name__)
 
-_client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+_gemini_key = os.environ.get("GEMINI_API_KEY", "")
+_client = genai.Client(api_key=_gemini_key) if _gemini_key else None
 
 _TEXT_MODEL = "gemini-2.0-flash"
 _IMAGE_GEN_MODEL = "gemini-2.0-flash-preview-image-generation"
