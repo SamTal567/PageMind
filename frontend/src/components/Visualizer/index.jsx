@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { generateVisualization } from '../../api/visualizer'
+import { resolveImageUrl } from '../../utils/imageUrl'
 import styles from './Visualizer.module.css'
 
 const MODES = [
@@ -61,7 +62,7 @@ export default function Visualizer({ bookId, selectedText, paraHash, onClose }) 
         onClick={handleGenerate}
         disabled={isLoading || !selectedText}
       >
-        {isLoading ? 'Generating…' : 'Generate Image'}
+        {isLoading ? 'Generating Scene…' : 'Generate Image'}
       </button>
 
       {error && (
@@ -71,7 +72,7 @@ export default function Visualizer({ bookId, selectedText, paraHash, onClose }) 
       {result?.image_url && (
         <figure className={styles.imageWrapper}>
           <img
-            src={result.image_url}
+            src={resolveImageUrl(result.image_url)}
             alt={`AI visualization: ${mode} mode for selected passage`}
             className={styles.image}
           />

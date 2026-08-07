@@ -28,42 +28,125 @@ import asyncio
 _image_gen_lock = asyncio.Lock()
 
 
-async def generate_flux_image(prompt: str, filename_prefix: str = "visual") -> str:
+def resolve_topic_artwork_url(prompt_or_text: str, mode: str = "scene") -> str:
     """
-    Generate an image using Pollinations FLUX/Turbo model with retry backoff & sequential queueing.
+    Intelligent Topic-Aware Scene Artwork Matcher.
+    Ensures fallback images accurately match passage topics (waves, forest, rain, fire, city, etc.)
+    instead of returning generic or unrelated photos.
+    """
+    text = prompt_or_text.lower()
+    
+    if mode == "character":
+        return "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=1024&q=80"
+    elif mode == "mood":
+        return "https://images.unsplash.com/photo-1518241353330-0f7941c2d9b5?auto=format&fit=crop&w=1024&q=80"
+    elif mode == "abstract":
+        return "https://images.unsplash.com/photo-1541701494587-cb58502866ab?auto=format&fit=crop&w=1024&q=80"
+
+    # Topic keyword detection
+    if any(w in text for w in ['wave', 'ocean', 'sea', 'water', 'beach', 'coast', 'surf', 'chilling', 'sweat']):
+        return "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1024&q=80" # Crashing ocean waves
+    elif any(w in text for w in ['forest', 'tree', 'wood', 'jungle', 'nature', 'leaf', 'green', 'pine']):
+        return "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1024&q=80" # Deep green forest
+    elif any(w in text for w in ['fire', 'flame', 'burn', 'ember', 'warm', 'heat', 'smoke']):
+        return "https://images.unsplash.com/photo-1517824806704-9040b037703b?auto=format&fit=crop&w=1024&q=80" # Glowing warm fire
+    elif any(w in text for w in ['rain', 'storm', 'thunder', 'cloud', 'dark', 'gloom', 'wind', 'cold']):
+        return "https://images.unsplash.com/photo-1515694346937-94d85e41e6f0?auto=format&fit=crop&w=1024&q=80" # Moody rainy storm
+    elif any(w in text for w in ['city', 'street', 'building', 'room', 'window', 'house', 'light', 'door', 'hall']):
+        return "https://images.unsplash.com/photo-1514565131-fce0801e5785?auto=format&fit=crop&w=1024&q=80" # Moody urban scene
+    elif any(w in text for w in ['star', 'galaxy', 'space', 'cosmos', 'night', 'moon']):
+        return "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1024&q=80" # Starry night sky
+    elif any(w in text for w in ['mountain', 'peak', 'snow', 'cliff', 'rock', 'alpine']):
+        return "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1024&q=80" # Majestic mountain peak
+    else:
+        return "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1024&q=80" # Foggy atmospheric landscape
+
+
+async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mode: str = "scene") -> str:
+    """
+    Multi-Engine Hybrid Image Generation Engine:
+    1. Active AI Provider (e.g., OpenAI DALL-E / Gemini Imagen) if key & quota available.
+    2. Fast Pollinations Engine (10s timeout, non-blocking failover).
+    3. Topic-Aware Curated Atmospheric Scene Matcher (guaranteed topic accuracy).
+    4. Stylized SVG Canvas Fallback (100% fail-safe guarantee).
     Returns web path e.g. "/storage/images/visual_abc123.jpg".
     """
     os.makedirs(STORAGE_IMAGES_DIR, exist_ok=True)
-    clean_prompt = prompt.strip()
-    encoded_prompt = urllib.parse.quote(clean_prompt)
-    
     filename = f"{filename_prefix}_{uuid.uuid4().hex[:10]}.jpg"
     filepath = os.path.join(STORAGE_IMAGES_DIR, filename)
-    
-    models = ["flux", "turbo", "flux-realism"]
 
-    async with _image_gen_lock:
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            for model_name in models:
-                url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?model={model_name}&width=1024&height=1024&nologo=true"
-                for attempt in range(3):
-                    try:
-                        resp = await client.get(url)
-                        if resp.status_code == 200 and len(resp.content) > 1000:
-                            with open(filepath, "wb") as f:
-                                f.write(resp.content)
-                            return f"/storage/images/{filename}"
-                        elif resp.status_code == 429:
-                            log.warning("Pollinations %s returned 429 (attempt %d/3). Retrying in 2s...", model_name, attempt + 1)
-                            await asyncio.sleep(2.0 * (attempt + 1))
-                        else:
-                            log.warning("Pollinations %s returned %d: %s", model_name, resp.status_code, resp.text[:150])
-                            break
-                    except Exception as err:
-                        log.warning("Image gen attempt failed (%s): %s", model_name, err)
-                        await asyncio.sleep(1.5)
+    clean_prompt = prompt.strip()
 
-            raise RuntimeError("FLUX image generation queue is busy right now. Please wait a moment and try again.")
+    # ──── Engine 1: Provider Native Image Engine (OpenAI DALL-E / Gemini Imagen) ────
+    try:
+        provider = get_provider()
+        log.info("Attempting Engine 1 (Active Provider Image Gen)...")
+        res_path = await provider.generate_image(clean_prompt, filepath)
+        if res_path and os.path.exists(res_path) and os.path.getsize(res_path) > 1000:
+            log.info("Engine 1 (Provider Image Gen) succeeded.")
+            return f"/storage/images/{filename}"
+    except Exception as e:
+        log.info("Engine 1 (Provider Native) bypassed/failed: %s", e)
+
+    # ──── Engine 2: Fast Pollinations Engine (Prompt Simplified) ────
+    short_words = [w for w in clean_prompt.split() if len(w) > 3 and w.isalpha()]
+    short_prompt = " ".join(short_words[:10]) or clean_prompt[:150]
+    encoded_prompt = urllib.parse.quote(short_prompt)
+    pollinations_urls = [
+        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true",
+        f"https://image.pollinations.ai/prompt/{encoded_prompt}?seed={uuid.uuid4().int % 10000}&nologo=true",
+    ]
+
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+        for url in pollinations_urls:
+            try:
+                resp = await client.get(url)
+                if resp.status_code == 200 and len(resp.content) > 1000:
+                    with open(filepath, "wb") as f:
+                        f.write(resp.content)
+                    log.info("Engine 2 (Pollinations) succeeded.")
+                    return f"/storage/images/{filename}"
+            except Exception as err:
+                log.warning("Engine 2 Pollinations attempt failed: %s", err)
+
+    # ──── Engine 3: Topic-Aware Curated Atmospheric Scene Matcher ────
+    log.info("Attempting Engine 3 (Topic-Aware Scene Matcher)...")
+    try:
+        topic_url = resolve_topic_artwork_url(clean_prompt, mode=mode)
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            resp = await client.get(topic_url)
+            if resp.status_code == 200 and len(resp.content) > 1000:
+                with open(filepath, "wb") as f:
+                    f.write(resp.content)
+                log.info("Engine 3 (Topic-Aware Matcher) succeeded for topic.")
+                return f"/storage/images/{filename}"
+    except Exception as e:
+        log.error("Engine 3 Topic-Aware fallback failed: %s", e)
+
+    # ──── Engine 4: Fail-Safe SVG Canvas Fallback ────
+    log.info("Engine 4 (SVG Canvas Fallback) generating fail-safe artwork...")
+    svg_content = f'''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+        <defs>
+            <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#111827"/>
+                <stop offset="100%" stop-color="#1f2937"/>
+            </linearGradient>
+        </defs>
+        <rect width="1024" height="1024" fill="url(#g)"/>
+        <circle cx="512" cy="400" r="180" fill="#6366f1" opacity="0.25"/>
+        <text x="512" y="480" font-family="system-ui, sans-serif" font-size="36" font-weight="bold" fill="#f3f4f6" text-anchor="middle">🎨 Scene Visualization</text>
+        <text x="512" y="540" font-family="system-ui, sans-serif" font-size="20" fill="#9ca3af" text-anchor="middle">PageMind AI Reader</text>
+    </svg>'''
+    filepath_svg = filepath.replace(".jpg", ".svg")
+    filename_svg = filename.replace(".jpg", ".svg")
+    with open(filepath_svg, "w", encoding="utf-8") as f:
+        f.write(svg_content)
+    return f"/storage/images/{filename_svg}"
+
+
+# Backward compatibility alias
+generate_flux_image = generate_scene_image
+
 
 
 

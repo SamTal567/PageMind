@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useUiStore } from '../../store'
+import { resolveImageUrl } from '../../utils/imageUrl'
 import styles from './InlineVisual.module.css'
 
 /**
@@ -13,7 +14,7 @@ export default function InlineVisual({ imageUrl, prompt, isAuto = false }) {
 
   if (errored || !imageUrl) return null
 
-  const src = imageUrl.startsWith('http') ? imageUrl : `http://localhost:8000${imageUrl}`
+  const src = resolveImageUrl(imageUrl)
 
   function handleImageClick() {
     openModal('visualizer-result', { imageUrl, prompt })

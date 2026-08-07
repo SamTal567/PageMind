@@ -1,5 +1,6 @@
 import { useEffect, useCallback, useState } from 'react'
 import { useUiStore } from '../../store'
+import { resolveImageUrl } from '../../utils/imageUrl'
 import styles from './VisualizerResult.module.css'
 
 /**
@@ -27,7 +28,7 @@ export default function VisualizerResult() {
   if (activeModal !== 'visualizer-result') return null
 
   const { imageUrl, prompt, text } = modalPayload || {}
-  const src = imageUrl?.startsWith('http') ? imageUrl : `http://localhost:8000${imageUrl}`
+  const src = resolveImageUrl(imageUrl)
 
   return (
     <>

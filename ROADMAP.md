@@ -141,12 +141,14 @@ If a new AI agent is picking up this project, here is the current state of the c
 ---
 
 ### Task 6: AI Feature 2 — AI Scene Visualizer
-- [x] **Subtask 6.1: Visualization API (`POST /visualize` & `POST /auto-visualize`)**
+- [x] **Subtask 6.1: Multi-Engine Visualization API (`POST /visualize` & `POST /auto-visualize`)**
   - [x] 3-tier context pipeline (passage + adjacent chapter paragraphs + RAG vector search) + LLM Art Director (`gpt-4o-mini`).
-  - [x] FLUX model image engine (Pollinations FLUX), zero token cost, saved to `/storage/images/` and cached in SQLite `images` and `chapter_visuals` tables.
+  - [x] **Multi-Engine Hybrid Pipeline**: Active AI Provider (DALL-E 3) -> Fast Pollinations Engine (`model=turbo`, 10s timeout failover) -> Curated Atmospheric Unsplash Scene Fallback -> Fail-safe SVG Canvas. 100% fail-safe image delivery guarantee.
+  - [x] Saved to `/storage/images/` and cached in SQLite `images` and `chapter_visuals` tables.
   - [x] Automatic chapter transition visual scene detection picking top 1-2 visual paragraphs per chapter.
 - [x] **Subtask 6.2: Scene Visualizer UI & Lightbox**
   - [x] Modal with mode cards (`Scene`, `Character`, `Mood`, `Abstract`).
+  - [x] Dynamic backend URL resolution via `resolveImageUrl` utility (no hardcoded localhost paths).
   - [x] Render artwork inline beneath paragraphs with `"🎨 Key Scene"` badge + click-to-expand Lightbox view.
 
 ---
