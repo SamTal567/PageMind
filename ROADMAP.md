@@ -28,19 +28,20 @@ If a new AI agent is picking up this project, here is the current state of the c
 
 ### ✅ What is Working
 - **Library & Uploads**: Users can upload PDFs. The backend parses them, extracts chapters/paragraphs, and saves them to SQLite. The Library page features a massive, cinematic "Continue Reading" hero component, plus metadata edit capabilities (book title & author editing).
-- **Reader Engine**: Reflow Reader with virtualized scrolling (`@tanstack/react-virtual`), restoring scroll position smoothly.
-- **Floating Controls**: Floating glassmorphic pill footer with instant font scaling (`A-` / `A+`), chapter position, reading time estimate, and RSVP speed reader button.
-- **Resilience & UX**: 
-  - Reading progress is tracked via `localStorage` (bookmarks).
-  - The backend gracefully handles API Rate Limits (HTTP 429) and upstream provider errors (502/503) from AI models without crashing the UI.
-  - The UI uses toast notifications for 429 errors and features polished micro-interactions (frosted glass toolbars).
-- **AI Abstraction & OpenAI `gpt-4o-mini`**: Primary AI provider switched to **OpenAI `gpt-4o-mini`** (ultra-affordable at $0.15/1M input tokens). Seamless provider switching via `ProviderRegistry`.
-- **Task 5 (AI Word Deck & `ts-fsrs` Spaced Repetition)**: Fully operational with live OpenAI contextual definitions, context sentence clamping (~200 chars), fallback cache validation, 3D flip card layout, smooth scrollable side panel, and `ts-fsrs` memory rating buttons (`Again`, `Hard`, `Good`, `Easy`).
+- **Reader Engine**: Reflow Reader with virtualized scrolling (`@tanstack/react-virtual`), restoring scroll position smoothly with bookmark tracking.
+- **RSVP Speed Reader**: Speed reading overlay with standard Spritz ORP alignment (vertical red guide line aligned directly behind the bright red focal letter).
+- **Highlighting & Annotations**: 3-color contextual menu (Quote, Vocab, Visualize), unified centered Annotate modal popup with emoji reactions (`💭 🔥 ❤️ ⭐ 🤔`) and notes.
+- **Task 5 (AI Word Deck & `ts-fsrs` Spaced Repetition)**: Operational with live OpenAI contextual definitions, 3D flip card layout, and `ts-fsrs` memory rating buttons (`Again`, `Hard`, `Good`, `Easy`).
+- **Task 6 (AI Scene Visualizer)**: Multi-engine image generation pipeline (DALL-E 3 -> Pollinations -> Unsplash fallback -> SVG), inline canvas rendering with `🎨 Key Scene` badges and Lightbox.
+- **Task 7 (Slang & Idioms Scanner)**: `POST /slang/scan` API cached in SQLite `ai_cache` + Instagram-story style popover card deck (`🔥 Slang`).
+- **Task 8 (AI Chapter Quiz Generator)**: `POST /quiz/generate` & `POST /quiz/submit` + step-by-step quiz popover (`📝 Quiz`) with accuracy scoring and confetti.
+- **Task 9 (Character & World Wiki Gallery)**: `GET /books/{id}/gallery` & `POST /gallery/generate-bio` + trading-card Wiki grid (`🌐 Wiki`) with expandable character lore detail modals.
+- **Task 10 (RAG Chatbot Companion & Session Memory)**: `sqlite-vec` vector similarity search across paragraph embeddings using `text-embedding-3-small` + resizable chatbot sidebar (`💬 Chat`) with multi-session memory and `+ New Chat` reset button.
 
 ### 🚀 Immediate Next Priorities
-1. **Implement Task 6: AI Scene Visualizer**: Image prompt generation & visual rendering (DALL-E 3 / Imagen 3).
-2. **Implement Task 7: Slang & Idioms Scanner**: Scan chapter for obscure idioms with Instagram-story card deck.
-3. **Implement Task 10: RAG Chatbot Sidebar**: `sqlite-vec` vector similarity search across paragraph embeddings using `text-embedding-3-small`.
+1. **Production Security & Deployment**: Audit CORS, `.env`, error handling, and deploy to staging.
+2. **PWA & Offline Reading**: Add Service Worker, `manifest.json`, and offline SQLite sync.
+3. **Anki / Notion / Obsidian Export**: Add export options for Word Deck vocabulary to Anki `.apkg` and reading notes to Notion/Obsidian.
 
 ---
 
