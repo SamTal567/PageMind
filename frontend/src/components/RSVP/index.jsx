@@ -51,9 +51,13 @@ export default function RSVP() {
         <div className={styles.wordWrap}>
           <div className={styles.orpGuide} aria-hidden="true" />
           <div className={styles.wordDisplay} aria-live="polite" aria-atomic="true">
-            <span className={styles.wordBefore}>{orp.before}</span>
+            <div className={styles.leftCol}>
+              <span className={styles.wordBefore}>{orp.before}</span>
+            </div>
             <span className={styles.wordOrp}>{orp.orp}</span>
-            <span className={styles.wordAfter}>{orp.after}</span>
+            <div className={styles.rightCol}>
+              <span className={styles.wordAfter}>{orp.after}</span>
+            </div>
           </div>
         </div>
 

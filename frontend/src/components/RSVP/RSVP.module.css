@@ -40,7 +40,12 @@
   width: 100%;
   display: flex;
   justify-content: center;
-  padding: 1rem 0;
+  align-items: center;
+  padding: 1.5rem 0;
+  background: var(--pm-color-bg-secondary);
+  border-radius: var(--pm-radius-lg);
+  border: 1px solid var(--pm-color-border);
+  overflow: hidden;
 }
 
 .orpGuide {
@@ -48,23 +53,40 @@
   top: 0;
   bottom: 0;
   left: 50%;
-  width: 1px;
+  width: 2px;
   background: #E53935;
-  opacity: 0.45;
-  transform: translateX(-0.5px);
+  opacity: 0.65;
+  transform: translateX(-50%);
+  z-index: 1;
   pointer-events: none;
 }
 
 .wordDisplay {
   font-family: var(--pm-font-body);
-  font-size: 3rem;
+  font-size: 3.5rem;
   font-weight: 500;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   display: flex;
   align-items: baseline;
-  gap: 0;
+  width: 100%;
   min-height: 1.2em;
   user-select: none;
+  position: relative;
+  z-index: 2;
+}
+
+.leftCol {
+  flex: 1;
+  display: flex;
+  justify-content: flex-end;
+  white-space: pre;
+}
+
+.rightCol {
+  flex: 1;
+  display: flex;
+  justify-content: flex-start;
+  white-space: pre;
 }
 
 .wordBefore,
@@ -73,8 +95,10 @@
 }
 
 .wordOrp {
-  color: var(--pm-color-accent);
-  font-weight: 600;
+  color: #E53935;
+  font-weight: 700;
+  position: relative;
+  z-index: 3;
 }
 
 /* ─── Word counter ─────────────────────────────────────────────────────── */

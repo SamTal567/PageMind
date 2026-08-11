@@ -33,16 +33,29 @@ export function useRSVP() {
 
   /**
    * Split a word into [before, orp, after] for ORP rendering.
-   * ORP letter sits at Math.floor(word.length * 0.3) clamped to [0, len-1].
+   * Standard Spritz ORP index mapping:
+   * 0-1 letters: index 0
+   * 2-5 letters: index 1
+   * 6-9 letters: index 2
+   * 10-13 letters: index 3
+   * >13 letters: index 4
    */
   const splitWordORP = useCallback((word) => {
     if (!word) return { before: '', orp: '', after: '' }
-    const clean = word.replace(/[.,!?;:'"()]/g, '')
-    const pos = Math.max(0, Math.floor(clean.length * 0.3))
+    const len = word.length
+    let pos = 0
+    if (len <= 1) pos = 0
+    else if (len >= 2 && len <= 5) pos = 1
+    else if (len >= 6 && len <= 9) pos = 2
+    else if (len >= 10 && len <= 13) pos = 3
+    else pos = 4
+
+    if (pos >= len) pos = Math.max(0, len - 1)
+
     return {
-      before: clean.slice(0, pos),
-      orp: clean[pos] ?? '',
-      after: clean.slice(pos + 1),
+      before: word.slice(0, pos),
+      orp: word[pos] ?? '',
+      after: word.slice(pos + 1),
     }
   }, [])
 
