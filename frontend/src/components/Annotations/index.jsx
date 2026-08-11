@@ -91,13 +91,15 @@ export default function Annotations({ bookId, paraHash, chapterId, existingNote,
       />
       <p className={styles.charCount}>{note.length}/500</p>
 
-      <button
-        className={styles.saveBtn}
-        onClick={handleSave}
-        disabled={saving || saved || (note.trim() === '' && selectedEmojis.length === 0)}
-      >
-        {saved ? 'Saved' : saving ? 'Saving…' : 'Save Annotation'}
-      </button>
+      <div className={styles.footer}>
+        <button
+          className={styles.saveBtn}
+          onClick={handleSave}
+          disabled={saving || saved || (note.trim() === '' && selectedEmojis.length === 0 && !existingNote && (!existingEmojis || existingEmojis.length === 0))}
+        >
+          {saved ? 'Saved ✓' : saving ? 'Saving…' : 'Save Annotation'}
+        </button>
+      </div>
     </div>
   )
 }

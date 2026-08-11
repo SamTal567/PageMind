@@ -1,10 +1,10 @@
-import { useState, useRef, useCallback, useEffect } from 'react'
-import Annotations from '../Annotations'
+import { useCallback, useRef } from 'react'
+import { useUiStore } from '../../store'
 import styles from './AnnotatedParagraph.module.css'
 
 /**
  * Wraps a paragraph with:
- * - Right-click / long-press to open annotation drawer
+ * - Right-click / long-press / note icon click to open annotation modal
  * - Note icon if annotation has a note
  * - Emoji badges if annotation has emojis
  */
@@ -16,50 +16,27 @@ export default function AnnotatedParagraph({
   annotation,
   onAnnotationSaved,
 }) {
-  const [drawerOpen, setDrawerOpen] = useState(false)
+  const openModal = useUiStore((s) => s.openModal)
   const longPressTimer = useRef(null)
-  const triggerRef = useRef(null)
-  const drawerRef = useRef(null)
 
-  const handleContextMenu = useCallback((e) => {
-    e.preventDefault()
-    triggerRef.current = document.activeElement
-    setDrawerOpen(true)
-  }, [])
+  const handleOpenAnnotation = useCallback((e) => {
+    if (e) e.preventDefault()
+    openModal('annotate', {
+      paraHash,
+      noteText: annotation?.note_text,
+      emojis: annotation?.emojis,
+    })
+  }, [openModal, paraHash, annotation])
 
   const onTouchStart = useCallback(() => {
     longPressTimer.current = setTimeout(() => {
-      triggerRef.current = document.activeElement
-      setDrawerOpen(true)
+      handleOpenAnnotation()
     }, 500)
-  }, [])
+  }, [handleOpenAnnotation])
 
   const onTouchEnd = useCallback(() => {
     clearTimeout(longPressTimer.current)
   }, [])
-
-  const closeDrawer = useCallback(() => {
-    setDrawerOpen(false)
-    // Restore focus to trigger element
-    if (triggerRef.current && triggerRef.current.focus) {
-      triggerRef.current.focus()
-    }
-  }, [])
-
-  // Focus trap + Escape to close
-  useEffect(() => {
-    if (!drawerOpen) return
-    const el = drawerRef.current
-    if (el) {
-      const firstFocusable = el.querySelector('button, textarea, [tabindex]')
-      firstFocusable?.focus()
-    }
-    const onKey = (e) => {
-      if (e.key === 'Escape') closeDrawer()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [drawerOpen, closeDrawer])
 
   const hasNote = annotation?.note_text
   const emojis = annotation?.emojis || []
@@ -68,7 +45,7 @@ export default function AnnotatedParagraph({
     <div
       className={styles.paraWrap}
       data-para-hash={paraHash}
-      onContextMenu={handleContextMenu}
+      onContextMenu={handleOpenAnnotation}
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
       onTouchCancel={onTouchEnd}
@@ -78,10 +55,7 @@ export default function AnnotatedParagraph({
         {/* Always show annotate button (visible on hover/focus), filled if has note */}
         <button
           className={`${styles.noteIcon} ${hasNote ? styles.noteIconActive : ''}`}
-          onClick={() => {
-            triggerRef.current = document.activeElement
-            setDrawerOpen(true)
-          }}
+          onClick={handleOpenAnnotation}
           aria-label={hasNote ? 'View note' : 'Add annotation'}
         >
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -107,27 +81,6 @@ export default function AnnotatedParagraph({
             </div>
           )}
         </div>
-      )}
-
-      {drawerOpen && (
-        <>
-          <div
-            className={styles.drawerBackdrop}
-            onClick={closeDrawer}
-            aria-hidden="true"
-          />
-          <div className={styles.drawerPosition} ref={drawerRef}>
-            <Annotations
-              bookId={bookId}
-              paraHash={paraHash}
-              chapterId={chapterId}
-              existingNote={annotation?.note_text}
-              existingEmojis={annotation?.emojis}
-              onClose={closeDrawer}
-              onSaved={onAnnotationSaved}
-            />
-          </div>
-        </>
       )}
     </div>
   )
