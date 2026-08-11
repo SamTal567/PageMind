@@ -9,11 +9,12 @@ import client from './client'
  * @param {object} [params.context] - optional extra context (current paragraph, etc.)
  * @returns {Promise<{role, content, tool_calls}>}
  */
-export async function sendMessage({ bookId, sessionId, message, context }) {
+export async function sendMessage({ bookId, sessionId, message, chapterNum, context }) {
   const { data } = await client.post('/chat', {
     book_id: bookId,
     session_id: sessionId,
     message,
+    chapter_num: chapterNum,
     context: context ?? {},
   })
   return data

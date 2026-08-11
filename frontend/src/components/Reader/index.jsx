@@ -18,6 +18,9 @@ import Annotations from '../Annotations'
 import RSVP from '../RSVP'
 import Chatbot from '../Chatbot'
 import WordDeck from '../WordDeck'
+import SlangDeck from '../SlangDeck'
+import Quiz from '../Quiz'
+import Gallery from '../Gallery'
 import ReaderHeader from './ReaderHeader'
 import ReaderContent from './ReaderContent'
 import ReaderFooter from './ReaderFooter'
@@ -48,6 +51,10 @@ export default function Reader() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [isBookmarked, setIsBookmarked] = useState(false)
   const [currentBookmarkId, setCurrentBookmarkId] = useState(null)
+
+  const [isSlangOpen, setIsSlangOpen] = useState(false)
+  const [isQuizOpen, setIsQuizOpen] = useState(false)
+  const [isGalleryOpen, setIsGalleryOpen] = useState(false)
   
   const addToast = useUiStore((s) => s.addToast)
 
@@ -206,7 +213,15 @@ export default function Reader() {
           setSettingsOpen={setSettingsOpen}
           toggleSidebar={toggleSidebar}
           isSidebarOpen={isSidebarOpen}
+          onOpenGallery={() => setIsGalleryOpen(true)}
         />
+
+        {isGalleryOpen && (
+          <Gallery
+            bookId={bookId}
+            onClose={() => setIsGalleryOpen(false)}
+          />
+        )}
 
         <DisplaySettings
           isOpen={settingsOpen}
@@ -237,6 +252,8 @@ export default function Reader() {
           totalChapters={totalChapters}
           minutesLeft={minutesLeft}
           handleRsvp={handleRsvp}
+          onOpenSlang={() => setIsSlangOpen(true)}
+          onOpenQuiz={() => setIsQuizOpen(true)}
           chapterText={chapterText}
         />
 
@@ -244,6 +261,22 @@ export default function Reader() {
         <DictionaryPopup />
         <VisualizerResult />
         <RSVP />
+
+        {isSlangOpen && (
+          <SlangDeck
+            bookId={bookId}
+            chapterId={currentChapter}
+            onClose={() => setIsSlangOpen(false)}
+          />
+        )}
+
+        {isQuizOpen && (
+          <Quiz
+            bookId={bookId}
+            chapterId={currentChapter}
+            onClose={() => setIsQuizOpen(false)}
+          />
+        )}
         
         {activeModal === 'annotate' && (
           <>

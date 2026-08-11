@@ -1,9 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
-import { useUiStore, useBookStore } from '../../store'
+import { useUiStore, useBookStore, useReaderStore } from '../../store'
 import { sendMessage, getChatHistory } from '../../api/chat'
 import styles from './Chatbot.module.css'
-
-const SESSION_ID = 'default'
 
 /* SVG chat icon replaces emoji */
 const IconChat = () => (
@@ -33,6 +31,11 @@ const QUICK_PROMPTS = [
 export default function Chatbot({ bookId }) {
   const { isChatOpen, isWordDeckOpen, toggleChat } = useUiStore()
   const currentBook = useBookStore((s) => s.currentBook)
+  const currentChapter = useReaderStore((s) => s.currentChapter)
+  
+  const [sessionId, setSessionId] = useState(() => {
+    return localStorage.getItem(`pm_session_${bookId}`) || `session_${Date.now().toString(36)}`
+  })
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -44,10 +47,17 @@ export default function Chatbot({ bookId }) {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
+  // Save session ID
+  useEffect(() => {
+    if (bookId && sessionId) {
+      localStorage.setItem(`pm_session_${bookId}`, sessionId)
+    }
+  }, [bookId, sessionId])
+
   // Load chat history on open
   useEffect(() => {
-    if (!isChatOpen || !bookId || historyLoaded) return
-    getChatHistory(bookId, SESSION_ID)
+    if (!isChatOpen || !bookId) return
+    getChatHistory(bookId, sessionId)
       .then((history) => {
         if (history?.length > 0) {
           setMessages(history.map((m) => ({
@@ -55,11 +65,20 @@ export default function Chatbot({ bookId }) {
             content: m.content,
             time: m.created_at,
           })))
+        } else {
+          setMessages([])
         }
         setHistoryLoaded(true)
       })
       .catch(() => setHistoryLoaded(true))
-  }, [isChatOpen, bookId, historyLoaded])
+  }, [isChatOpen, bookId, sessionId])
+
+  function handleNewChat() {
+    const newSession = `session_${Date.now().toString(36)}`
+    setSessionId(newSession)
+    setMessages([])
+    setHistoryLoaded(false)
+  }
 
   async function handleSend(textToSend) {
     const text = (textToSend || input).trim()
@@ -71,8 +90,9 @@ export default function Chatbot({ bookId }) {
     try {
       const reply = await sendMessage({
         bookId,
-        sessionId: SESSION_ID,
+        sessionId,
         message: text,
+        chapterNum: currentChapter,
       })
       setMessages((m) => [...m, {
         role: 'assistant',
@@ -93,7 +113,7 @@ export default function Chatbot({ bookId }) {
 
   return (
     <>
-      {/* Float toggle button - hidden when word deck panel is open so it doesn't block cards */}
+      {/* Float toggle button */}
       {!isWordDeckOpen && (
         <button
           className={styles.toggle}
@@ -119,7 +139,17 @@ export default function Chatbot({ bookId }) {
               <p className={styles.bookName}>{currentBook?.title ?? 'Reading companion'}</p>
             </div>
           </div>
-          <button onClick={toggleChat} aria-label="Close chat" className={styles.closeBtn}>✕</button>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <button
+              onClick={handleNewChat}
+              title="Start a new chat session"
+              className={styles.closeBtn}
+              style={{ fontSize: '12px', padding: '4px 8px', width: 'auto' }}
+            >
+              + New Chat
+            </button>
+            <button onClick={toggleChat} aria-label="Close chat" className={styles.closeBtn}>✕</button>
+          </div>
         </header>
 
         <div className={styles.messages} role="log" aria-live="polite" aria-label="Chat messages">

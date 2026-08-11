@@ -170,9 +170,13 @@ async def init_db() -> None:
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 cache_key    TEXT NOT NULL UNIQUE,
                 feature_type TEXT NOT NULL,
-                response_json TEXT NOT NULL,
                 created_at   TEXT NOT NULL DEFAULT (datetime('now'))
             );
+
+            CREATE INDEX IF NOT EXISTS idx_paragraphs_hash ON paragraphs(book_id, para_hash);
+            CREATE INDEX IF NOT EXISTS idx_annotations_hash ON annotations(book_id, para_hash);
+            CREATE INDEX IF NOT EXISTS idx_highlights_chap ON highlights(book_id, chapter_id);
+            CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_history(book_id, session_id);
         """)
         
         # Create virtual table for vector embeddings (1536 dim for OpenAI text-embedding-3-small)
@@ -642,30 +646,56 @@ async def list_chapter_images(db: aiosqlite.Connection, book_id: int,
     return []
 
 
-# ─── Gallery ──────────────────────────────────────────────────────────────────
+# ─── Gallery (Wiki) ─────────────────────────────────────────────────────────
 
 async def upsert_gallery_entity(db: aiosqlite.Connection, book_id: int, entity_name: str,
                                  entity_type: str, image_path: str,
-                                 para_hash: str, bio: Optional[str] = None) -> None:
+                                 para_hash: Optional[str] = None, bio: Optional[str] = None) -> int:
     cur = await db.execute(
-        "SELECT id, appearances_json FROM gallery WHERE book_id=? AND entity_name=?",
+        "SELECT id, appearances_json, bio FROM gallery WHERE book_id=? AND entity_name=?",
         (book_id, entity_name),
     )
     row = await cur.fetchone()
     if row:
-        appearances = json.loads(row["appearances_json"])
-        if para_hash not in appearances:
+        appearances = json.loads(row["appearances_json"]) if row["appearances_json"] else []
+        if para_hash and para_hash not in appearances:
             appearances.append(para_hash)
+        final_bio = bio or row["bio"]
         await db.execute(
-            "UPDATE gallery SET appearances_json=?, image_path=? WHERE id=?",
-            (json.dumps(appearances), image_path, row["id"]),
+            "UPDATE gallery SET appearances_json=?, image_path=?, bio=? WHERE id=?",
+            (json.dumps(appearances), image_path, final_bio, row["id"]),
         )
+        await db.commit()
+        return row["id"]
     else:
-        await db.execute(
+        apps = [para_hash] if para_hash else []
+        cur2 = await db.execute(
             "INSERT INTO gallery (book_id, entity_name, entity_type, image_path, appearances_json, bio) VALUES (?,?,?,?,?,?)",
-            (book_id, entity_name, entity_type, image_path, json.dumps([para_hash]), bio),
+            (book_id, entity_name, entity_type, image_path, json.dumps(apps), bio),
         )
+        await db.commit()
+        return cur2.lastrowid
+
+
+async def list_gallery_entities(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    cur = await db.execute(
+        "SELECT * FROM gallery WHERE book_id=? ORDER BY id DESC",
+        (book_id,),
+    )
+    rows = await cur.fetchall()
+    res = []
+    for r in rows:
+        d = dict(r)
+        d["image_url"] = d.get("image_path") or d.get("image_url") or ""
+        d["created_at"] = d.get("created_at") or ""
+        res.append(d)
+    return res
+
+
+async def delete_gallery_entity(db: aiosqlite.Connection, entity_id: int) -> bool:
+    cur = await db.execute("DELETE FROM gallery WHERE id=?", (entity_id,))
     await db.commit()
+    return cur.rowcount > 0
 
 
 # ─── Chat History ─────────────────────────────────────────────────────────────

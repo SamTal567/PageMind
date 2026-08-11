@@ -5,6 +5,7 @@ image synthesis via Pollinations FLUX engine, local disk caching,
 and auto-detection of key scene paragraphs in a chapter.
 """
 import os
+import re
 import json
 import uuid
 import urllib.parse
@@ -200,6 +201,22 @@ async def create_scene_prompt(db: aiosqlite.Connection, book_id: int,
     return image_prompt.strip().strip('"')
 
 
+def _extract_character_entity_name(text: str) -> str:
+    """Extract clean title-case character name from passage text, filtering common sentence-start stopwords."""
+    stopwords = {"The", "A", "An", "He", "She", "It", "They", "We", "You", "In", "On", "At", "By", "For", "With", "Suddenly", "Then", "There", "When", "As", "If", "But", "And", "Or"}
+    words = re.findall(r'\b[A-Z][a-z]+\b', text)
+    filtered = [w for w in words if w not in stopwords and not w.startswith(("Chapter", "Part", "Section"))]
+    if not filtered:
+        return "Character"
+    
+    for i in range(len(filtered) - 1):
+        pair = f"{filtered[i]} {filtered[i+1]}"
+        if pair in text:
+            return pair
+
+    return filtered[0]
+
+
 async def visualize_passage(db: aiosqlite.Connection, book_id: int,
                             selected_text: str, para_hash: str,
                             mode: str = "scene") -> Dict[str, Any]:
@@ -228,13 +245,29 @@ async def visualize_passage(db: aiosqlite.Connection, book_id: int,
     # Step 3: Store record in SQLite images table
     img_id = await database.insert_image(db, book_id, para_hash, mode, art_prompt, image_url)
 
+async def generate_entity_bio(entity_name: str, context_text: str) -> str:
+    """Synthesize a concise 2-sentence character bio summary from context text."""
+    provider = get_provider()
+    prompt = (
+        f"You are a literary wiki editor. Based on the passage context below, write a concise 2-sentence character bio for \"{entity_name}\".\n"
+        "Focus on identity, key traits, and role in the story. Do not spoil unread plot points.\n\n"
+        f"Passage Context:\n\"{context_text[:1200]}\""
+    )
+    try:
+        bio = await provider.generate_text(prompt=prompt)
+        return bio.strip().strip('"')
+    except Exception as e:
+        log.warning("Failed to generate entity bio: %s", e)
+        return context_text[:200]
+
+
     # Step 4: If character mode, upsert into Gallery for Character Wiki
     if mode == "character":
         try:
-            words = selected_text.split()
-            entity_name = words[0] if words else "Character"
+            entity_name = _extract_character_entity_name(selected_text)
+            bio = await generate_entity_bio(entity_name, selected_text)
             await database.upsert_gallery_entity(
-                db, book_id, entity_name, "character", image_url, para_hash, bio=selected_text[:200]
+                db, book_id, entity_name, "character", image_url, para_hash, bio=bio
             )
         except Exception as e:
             log.warning("Failed to auto-upsert gallery entity: %s", e)

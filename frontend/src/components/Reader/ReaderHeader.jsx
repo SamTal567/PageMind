@@ -35,7 +35,8 @@ export default function ReaderHeader({
   settingsOpen,
   setSettingsOpen,
   toggleSidebar,
-  isSidebarOpen
+  isSidebarOpen,
+  onOpenGallery,
 }) {
   const { readingMode, setReadingMode } = useReaderStore()
   const toggleWordDeck = useUiStore((s) => s.toggleWordDeck)
@@ -56,6 +57,16 @@ export default function ReaderHeader({
       </button>
       <span className={styles.chapterIndicator} title={headerText}>{headerText}</span>
       <div className={styles.topBarRight}>
+        <button
+          className={styles.settingsBtn}
+          onClick={onOpenGallery}
+          aria-label="Character & World Wiki Gallery"
+          title="Character & World Wiki Gallery"
+          style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '13px' }}
+        >
+          🌐 Wiki
+        </button>
+
         <button
           className={styles.settingsBtn}
           onClick={toggleWordDeck}

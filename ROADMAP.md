@@ -154,36 +154,41 @@ If a new AI agent is picking up this project, here is the current state of the c
 ---
 
 ### Task 7: AI Feature 3 — Slang & Idioms Scanner
-- [ ] **Subtask 7.1: Slang Scan API (`POST /slang/scan`)**
-  - [ ] Scan chapter text for slang/idioms. Output JSON: literal vs actual meaning + usage examples.
-- [ ] **Subtask 7.2: Swipeable Cards UI**
-  - [ ] Instagram-story-style popover card deck at chapter end.
+- [x] **Subtask 7.1: Slang Scan API (`POST /slang/scan`)**
+  - [x] Scan chapter text for slang, figures of speech, & idioms. Returns literal vs actual meaning + 2 usage examples. Cached in SQLite `ai_cache`.
+- [x] **Subtask 7.2: Swipeable Cards UI (`frontend/src/components/SlangDeck/`)**
+  - [x] Instagram-story-style popover card deck with top segmented progress bars, comparison badges, and keyboard navigation.
 
 ---
 
 ### Task 8: AI Feature 4 — AI Chapter Quiz Generator
-- [ ] **Subtask 8.1: Chapter Quiz API (`POST /quiz/generate`)**
-  - [ ] Load chapter text + green highlighted words. Output 5–7 questions JSON (Vocab MCQs, fill-in-the-blank).
-- [ ] **Subtask 8.2: Interactive Quiz UI**
-  - [ ] Step-by-step quiz screen with instant answer validation and accuracy tracking.
+- [x] **Subtask 8.1: Chapter Quiz API (`POST /quiz/generate` & `POST /quiz/submit`)**
+  - [x] Merges chapter text + target green vocabulary words to output 5–7 questions JSON (MCQs, fill-in-the-blank) cached in `ai_cache`.
+  - [x] Persists user quiz attempt score & answers in SQLite `quiz_results` table.
+- [x] **Subtask 8.2: Interactive Quiz UI (`frontend/src/components/Quiz/`)**
+  - [x] Step-by-step quiz screen with instant option validation, explanation badges, accuracy percentage, and confetti celebration.
 
 ---
 
 ### Task 9: AI Feature 5 — Character & World Wiki Gallery
-- [ ] **Subtask 9.1: Entity Extraction Backend**
-  - [ ] Trigger background bio summary generator when Character artwork is generated.
-- [ ] **Subtask 9.2: Gallery UI**
-  - [ ] Dedicated view displaying visual wiki grid and expandable bio modals.
+- [x] **Subtask 9.1: Entity Extraction & Bio Generator Backend (`GET /books/{id}/gallery`, `POST /gallery/generate-bio`, `POST /gallery/add`)**
+  - [x] Auto-generate spoiler-safe character bios and portraits during character visualization, persisted in SQLite `gallery` table.
+- [x] **Subtask 9.2: Visual Wiki Gallery UI (`frontend/src/components/Gallery/`)**
+  - [x] Dedicated trading-card grid UI with entity badges, high-res portraits, expandable bio lore modal, and deletion controls.
 
 ---
 
-### Task 10: AI Feature 6 — RAG Chatbot Sidebar
-- [x] **Subtask 10.1: Lightweight Local RAG Retriever (`backend/rag.py`)**
+### Task 10: AI Feature 6 — RAG Chatbot Sidebar & Session Memory
+- [x] **Subtask 10.1: Lightweight Local RAG Retriever & Batch Indexer (`backend/rag.py`)**
   - [x] Query `docs_vec` virtual table in SQLite via `sqlite-vec` to return top 3–5 semantically matching paragraphs.
-- [x] **Subtask 10.2: Chatbot API (`POST /chat`)**
-  - [x] Package `sqlite-vec` chunks + user notes + active page into a highly token-efficient prompt payload.
-- [x] **Subtask 10.3: Resizable Chatbot Sidebar UI**
+  - [x] Concurrent batch vector embedding generator (20x faster) + automatic background indexing on PDF upload.
+  - [x] Adaptive vector dimension normalizer (1536-dim schema matching across OpenAI & Gemini).
+- [x] **Subtask 10.2: Chatbot API & Dynamic Session Memory (`POST /chat`)**
+  - [x] Package `sqlite-vec` chunks + user notes + active reading chapter (`chapter_num`) into a prompt payload.
+  - [x] Persistent session history stored in SQLite `chat_history` table with multi-session support.
+- [x] **Subtask 10.3: Resizable Chatbot Sidebar UI & Multi-Session Controls**
   - [x] Floating sidebar with quick action prompt buttons (*"Explain this chapter"*, *"Summarize key themes"*, *"Who are the main characters?"*).
+  - [x] Multi-session memory management + **"+ New Chat"** session reset button.
 
 
 ---

@@ -10,7 +10,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import List
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
@@ -37,13 +37,14 @@ from models import (
     VisualizeRequest, VisualizeResponse,
     SuggestVisualsResponse,
     WordDefineRequest, WordCard, FsrsUpdateRequest,
-    QuizGenerateRequest, QuizResponse,
+    QuizGenerateRequest, QuizResponse, QuizSubmitRequest,
     SlangScanRequest, SlangResponse,
     ChatRequest, ChatResponse,
     BookMetadataResponse,
     AnnotationCreate, AnnotationRecord,
     HighlightCreate, HighlightRecord,
     BookmarkCreate, BookmarkRecord,
+    GalleryAddRequest, GalleryBioRequest, GalleryEntityRecord,
 )
 
 STORAGE_PATH = os.getenv("STORAGE_PATH", "./storage")
@@ -97,10 +98,11 @@ async def get_db():
 # ─── Books ────────────────────────────────────────────────────────────────────
 
 @app.post("/books/upload", response_model=BookUploadResponse, tags=["books"])
-async def upload_book(file: UploadFile = File(...), db=Depends(get_db)):
+async def upload_book(background_tasks: BackgroundTasks, file: UploadFile = File(...), db=Depends(get_db)):
     """
     Upload a PDF, extract text chapter-by-chapter with PyMuPDF,
     detect chapter structure, persist everything to SQLite.
+    Triggers background RAG indexing.
     Returns the new book record with chapter count.
     """
     if not file.filename.lower().endswith(".pdf"):
@@ -139,6 +141,9 @@ async def upload_book(file: UploadFile = File(...), db=Depends(get_db)):
         paras = pdf_parser.extract_paragraphs(ch_data["text_content"])
         if paras:
             await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
+
+    # Auto-index paragraphs in background for RAG vector search
+    background_tasks.add_task(rag.auto_index_book_background, book_id)
 
     return {
         "id": book_id,
@@ -513,7 +518,12 @@ async def list_word_cards(book_id: int, db=Depends(get_db)):
 
 @app.post("/quiz/generate", response_model=QuizResponse, tags=["ai"])
 async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
-    """Generate chapter quiz questions using active AI provider."""
+    """Generate chapter quiz questions using active AI provider (cached in SQLite)."""
+    cache_key = f"quiz_ch_{req.book_id}_{req.chapter_id}"
+    cached = await database.get_ai_cache(db, cache_key)
+    if isinstance(cached, dict) and "questions" in cached and len(cached["questions"]) > 0:
+        return cached
+
     chapter = await database.get_chapter_text(db, req.book_id, req.chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found")
@@ -524,15 +534,19 @@ async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
     provider = get_provider()
     words_str = ", ".join(vocab) if vocab else "none"
     prompt = (
-        "You are an educational quiz generator for a literary reading app. "
-        "Given a chapter text and vocabulary words, generate 5 quiz questions as JSON.\n"
-        f"Vocabulary words: {words_str}\n\n"
+        "You are an educational quiz generator for a literary reading companion app. "
+        "Given a chapter text excerpt and target vocabulary words, generate 5 engaging, educational quiz questions as JSON.\n\n"
+        f"Target Vocabulary words: {words_str}\n\n"
         f"Chapter text (excerpt):\n{chapter['text_content'][:4000]}\n\n"
-        'Format strictly as JSON: {"questions": [{"question": "...", "options": ["A","B","C","D"], "answer": "correct option"}]}'
+        "Return strictly JSON with this exact structure:\n"
+        '{"questions": ['
+        '{"question": "What does...", "type": "mcq", "options": ["A", "B", "C", "D"], "answer": "A", "explanation": "Because..."}'
+        ']}'
     )
     try:
         result = await provider.generate_json(prompt)
         if isinstance(result, dict) and "questions" in result:
+            await database.set_ai_cache(db, cache_key, "quiz", result)
             return result
         return {"questions": []}
     except Exception as e:
@@ -540,29 +554,88 @@ async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
         raise HTTPException(status_code=502, detail=f"AI Provider error: {e}")
 
 
+@app.post("/quiz/submit", tags=["ai"])
+async def submit_quiz(req: QuizSubmitRequest, db=Depends(get_db)):
+    """Record user chapter quiz attempt and score into SQLite quiz_results table."""
+    chapter_row_id = await database.resolve_chapter_id(db, req.book_id, req.chapter_id)
+    result_id = await database.insert_quiz_result(
+        db, req.book_id, chapter_row_id or req.chapter_id,
+        req.score, req.total, req.answers
+    )
+    return {"id": result_id, "ok": True, "score": req.score, "total": req.total}
+
+
 # ─── Slang Scanner ────────────────────────────────────────────────────────────
 
 @app.post("/slang/scan", response_model=SlangResponse, tags=["ai"])
 async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
-    """Scan a chapter for slang, idioms, and culturally-loaded phrases."""
+    """Scan a chapter for slang, idioms, and culturally-loaded phrases (cached in SQLite)."""
+    cache_key = f"slang_ch_{req.book_id}_{req.chapter_id}"
+    cached = await database.get_ai_cache(db, cache_key)
+    if isinstance(cached, dict) and "phrases" in cached and len(cached["phrases"]) > 0:
+        return cached
+
     chapter = await database.get_chapter_text(db, req.book_id, req.chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found")
 
     provider = get_provider()
     prompt = (
-        "You are a cultural language expert. Scan this chapter excerpt for slang, idioms, and colloquialisms.\n"
+        "You are a literary and cultural language expert. Scan this chapter excerpt for obscure slang, idioms, colloquialisms, and figures of speech.\n"
         f"Chapter text:\n{chapter['text_content'][:4000]}\n\n"
-        'Return strictly JSON: {"phrases": [{"phrase": "...", "literal_meaning": "...", "actual_meaning": "...", "examples": ["ex 1", "ex 2"]}]}'
+        "Return strictly JSON with this exact structure:\n"
+        '{"phrases": ['
+        '{"phrase": "...", "literal_meaning": "...", "actual_meaning": "...", "examples": ["Example 1", "Example 2"]}'
+        ']}'
     )
     try:
         result = await provider.generate_json(prompt)
         if isinstance(result, dict) and "phrases" in result:
+            await database.set_ai_cache(db, cache_key, "slang", result)
             return result
         return {"phrases": []}
     except Exception as e:
         log.error("Slang scan error: %s", e)
         raise HTTPException(status_code=502, detail=f"AI Provider error: {e}")
+
+
+# ─── Gallery / Character Wiki ──────────────────────────────────────────────────
+
+@app.get("/books/{book_id}/gallery", response_model=List[GalleryEntityRecord], tags=["gallery"])
+async def list_gallery(book_id: int, db=Depends(get_db)):
+    """Return all saved character and world wiki entity cards for a book."""
+    return await database.list_gallery_entities(db, book_id)
+
+
+@app.post("/gallery/generate-bio", tags=["gallery"])
+async def generate_bio(req: GalleryBioRequest):
+    """Generate a concise AI character background bio from context text."""
+    bio = await image_service.generate_entity_bio(req.entity_name, req.context_text)
+    return {"entity_name": req.entity_name, "bio": bio}
+
+
+@app.post("/gallery/add", response_model=dict, tags=["gallery"])
+async def add_gallery_entity(req: GalleryAddRequest, db=Depends(get_db)):
+    """Upsert a character or world entity card into gallery."""
+    entity_id = await database.upsert_gallery_entity(
+        db,
+        book_id=req.book_id,
+        entity_name=req.entity_name,
+        entity_type=req.entity_type,
+        image_path=req.image_url,
+        para_hash=req.para_hash,
+        bio=req.bio,
+    )
+    return {"id": entity_id, "ok": True}
+
+
+@app.delete("/gallery/{entity_id}", tags=["gallery"])
+async def delete_gallery_entity(entity_id: int, db=Depends(get_db)):
+    """Delete a character or world entity card from gallery."""
+    ok = await database.delete_gallery_entity(db, entity_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    return {"ok": True, "id": entity_id}
 
 
 # ─── Chatbot ──────────────────────────────────────────────────────────────────
@@ -579,7 +652,7 @@ async def chat(req: ChatRequest, db=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Book not found")
 
     history = await database.get_chat_history(db, req.book_id, req.session_id)
-    chapter_num = book.get("progress_chapter", 1) or 1
+    chapter_num = req.chapter_num or book.get("progress_chapter", 1) or 1
     chapter = await database.get_chapter_text(db, req.book_id, chapter_num)
     chapter_title = chapter.get("title", f"Chapter {chapter_num}") if chapter else f"Chapter {chapter_num}"
 

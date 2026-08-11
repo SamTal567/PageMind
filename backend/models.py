@@ -147,13 +147,22 @@ class QuizGenerateRequest(BaseModel):
 
 class QuizQuestion(BaseModel):
     question: str
-    type: str  # 'mcq' | 'fill' | 'context'
+    type: Optional[str] = "mcq"  # 'mcq' | 'fill' | 'context'
     options: Optional[List[str]] = None
     answer: str
+    explanation: Optional[str] = None
 
 
 class QuizResponse(BaseModel):
     questions: List[QuizQuestion]
+
+
+class QuizSubmitRequest(BaseModel):
+    book_id: int
+    chapter_id: int
+    score: int
+    total: int
+    answers: List[dict] = []
 
 
 # ─── Slang ───────────────────────────────────────────────────────────────────
@@ -180,6 +189,7 @@ class ChatRequest(BaseModel):
     book_id: int
     session_id: str
     message: str
+    chapter_num: Optional[int] = None
     context: dict = {}
 
 
@@ -215,6 +225,34 @@ class BookmarkCreate(BaseModel):
 class BookmarkRecord(BookmarkCreate):
     id: int
     book_id: int
+    created_at: str
+
+
+# ─── Gallery (Wiki) ─────────────────────────────────────────────────────────
+
+class GalleryAddRequest(BaseModel):
+    book_id: int
+    entity_name: str
+    entity_type: str = "character"  # 'character' | 'world' | 'location'
+    image_url: str
+    para_hash: Optional[str] = None
+    bio: Optional[str] = None
+
+
+class GalleryBioRequest(BaseModel):
+    book_id: int
+    entity_name: str
+    context_text: str
+
+
+class GalleryEntityRecord(BaseModel):
+    id: int
+    book_id: int
+    entity_name: str
+    entity_type: str = "character"
+    image_url: str
+    para_hash: Optional[str] = None
+    bio: Optional[str] = None
     created_at: str
 
 

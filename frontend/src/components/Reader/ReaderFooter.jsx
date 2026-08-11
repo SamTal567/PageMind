@@ -8,6 +8,8 @@ export default function ReaderFooter({
   totalChapters,
   minutesLeft,
   handleRsvp,
+  onOpenSlang,
+  onOpenQuiz,
   chapterText,
 }) {
   const { fontSize, setFontSize } = useReaderStore()
@@ -52,6 +54,27 @@ export default function ReaderFooter({
         {minutesLeft > 0 && (
           <span className={styles.timeLeft}>~{minutesLeft} min</span>
         )}
+
+        {/* Slang & Quiz Action Triggers */}
+        <button
+          className={styles.rsvpBtn}
+          style={{ background: 'rgba(236, 72, 153, 0.15)', borderColor: 'rgba(236, 72, 153, 0.3)', color: '#f472b6' }}
+          onClick={onOpenSlang}
+          title="Scan chapter slang & idioms"
+          aria-label="Open slang deck"
+        >
+          🔥 Slang
+        </button>
+
+        <button
+          className={styles.rsvpBtn}
+          style={{ background: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)', color: '#34d399' }}
+          onClick={onOpenQuiz}
+          title="Take chapter quiz"
+          aria-label="Open chapter quiz"
+        >
+          📝 Quiz
+        </button>
 
         {/* RSVP */}
         {chapterText && (
