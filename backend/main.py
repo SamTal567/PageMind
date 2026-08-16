@@ -375,8 +375,24 @@ async def create_annotation(book_id: int, req: AnnotationCreate, db=Depends(get_
 
 @app.get("/books/{book_id}/annotations", tags=["annotations"])
 async def list_annotations(book_id: int, db=Depends(get_db)):
-    """Return all annotations for a book."""
+    """Return all annotations for a book with paragraph text and chapter info."""
     return await database.list_annotations(db, book_id)
+
+
+@app.delete("/books/{book_id}/annotations/{annotation_id}", tags=["annotations"])
+async def delete_annotation(book_id: int, annotation_id: int, db=Depends(get_db)):
+    """Delete an annotation by ID."""
+    deleted = await database.delete_annotation(db, book_id, annotation_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Annotation not found")
+    return {"ok": True, "id": annotation_id}
+
+
+@app.delete("/books/{book_id}/annotations/para/{para_hash}", tags=["annotations"])
+async def delete_annotation_by_hash(book_id: int, para_hash: str, db=Depends(get_db)):
+    """Delete an annotation by paragraph hash."""
+    deleted = await database.delete_annotation_by_hash(db, book_id, para_hash)
+    return {"ok": True, "para_hash": para_hash, "deleted": deleted}
 
 
 # ─── Visualizer ───────────────────────────────────────────────────────────────
@@ -540,9 +556,9 @@ async def list_word_cards(book_id: int, db=Depends(get_db)):
 @app.post("/quiz/generate", response_model=QuizResponse, tags=["ai"])
 async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
     """Generate chapter quiz questions using active AI provider (cached in SQLite)."""
-    cache_key = f"quiz_ch_{req.book_id}_{req.chapter_id}"
+    cache_key = f"quiz_v2_ch_{req.book_id}_{req.chapter_id}"
     cached = await database.get_ai_cache(db, cache_key)
-    if isinstance(cached, dict) and "questions" in cached:
+    if isinstance(cached, dict) and "questions" in cached and len(cached["questions"]) > 0:
         return cached
 
     # req.chapter_id is the chapter *number* (position), not the DB row ID
@@ -559,14 +575,33 @@ async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
     words_str = ", ".join(vocab) if vocab else "none"
     chapter_excerpt = chapter['text_content'][:14000]
     prompt = (
-        "You are an educational quiz generator for a literary reading companion app. "
-        "Given a chapter text excerpt and target vocabulary words, generate 5 engaging, educational quiz questions as JSON.\n\n"
-        f"Target Vocabulary words: {words_str}\n\n"
+        "You are an expert literary linguist and communication coach. Your mission is to generate a comprehensive "
+        "10 to 12 question quiz based on the chapter's vocabulary, literary prose, and communicative nuances.\n"
+        "IMPORTANT: Do NOT ask basic plot trivia (e.g. 'What happened on page 3?'). Instead, focus entirely on building "
+        "vocabulary, diction precision, emotional subtext, natural collocations, and practical communication skills "
+        "inspired by the chapter's text.\n\n"
+        "Distribute the 10 to 12 questions across these 5 archetypes:\n"
+        "1. 'Word Nuance': Subtle shades of meaning, tone, and emotional color of words used in the text.\n"
+        "2. 'Real-World Communication': How to translate descriptive phrasing or conversational tactics into modern workplace/social communication.\n"
+        "3. 'Diction Upgrade': Replacing basic words with evocative literary alternatives found in the text.\n"
+        "4. 'Natural Collocation': Fill-in-the-blank or natural phrasing pairings in sophisticated English.\n"
+        "5. 'Subtext & Rhetoric': Decoding unsaid intentions, subtext, diplomatic deflections, and rhetorical devices.\n\n"
+        f"Target Vocabulary words from reader's deck: {words_str}\n\n"
         f"Chapter text (excerpt):\n{chapter_excerpt}\n\n"
         "Return strictly JSON with this exact structure:\n"
-        '{"questions": ['
-        '{"question": "What does...", "type": "mcq", "options": ["A", "B", "C", "D"], "answer": "A", "explanation": "Because..."}'
-        ']}'
+        "{\n"
+        '  "questions": [\n'
+        '    {\n'
+        '      "question": "Engaging question text...",\n'
+        '      "category": "Word Nuance",\n'
+        '      "target_word": "specific_word",\n'
+        '      "type": "mcq",\n'
+        '      "options": ["A) ...", "B) ...", "C) ...", "D) ..."],\n'
+        '      "answer": "A) ...",\n'
+        '      "explanation": "Clear explanation of the vocabulary/communication principle and how to apply it in speech/writing."\n'
+        '    }\n'
+        '  ]\n'
+        "}"
     )
     try:
         result = await provider.generate_json(prompt)
@@ -609,9 +644,9 @@ async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
     Note: req.chapter_id is the chapter *number* (position), which is what
     get_chapter_text() expects. This is consistent with the quiz endpoint.
     """
-    cache_key = f"slang_ch_{req.book_id}_{req.chapter_id}"
+    cache_key = f"slang_v2_ch_{req.book_id}_{req.chapter_id}"
     cached = await database.get_ai_cache(db, cache_key)
-    if isinstance(cached, dict) and "phrases" in cached:
+    if isinstance(cached, dict) and "phrases" in cached and len(cached["phrases"]) > 0:
         return cached
 
     chapter = await database.get_chapter_text(db, req.book_id, req.chapter_id)
@@ -622,16 +657,35 @@ async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
     # Scan comprehensive chapter excerpt (up to 14k chars)
     chapter_excerpt = chapter['text_content'][:14000]
     prompt = (
-        "You are a literary and cultural language expert. Scan this chapter text for obscure slang, idioms, colloquialisms, and culturally loaded figures of speech.\n\n"
+        "You are an expert in literary linguistics, idioms, cultural slang, and modern communication.\n"
+        "Scan the following chapter excerpt for 4 to 8 distinctive idioms, figures of speech, colloquialisms, or cultural expressions.\n\n"
         f"Chapter text excerpt:\n{chapter_excerpt}\n\n"
-        "Return strictly JSON with this exact structure:\n"
-        '{"phrases": ['
-        '{"phrase": "...", "literal_meaning": "...", "actual_meaning": "...", "examples": ["Example 1", "Example 2"]}'
-        ']}'
+        "For EACH idiom/phrase found, provide rich contextual data in JSON with this exact structure:\n"
+        "{\n"
+        '  "phrases": [\n'
+        "    {\n"
+        '      "phrase": "the exact idiom or phrase",\n'
+        '      "literal_meaning": "what the literal words mean mechanically",\n'
+        '      "actual_meaning": "the intended figurative meaning, subtle nuance, and emotional tone",\n'
+        '      "tone_tag": "one of: 💼 Workplace & Persuasion | 🎭 Humorous & Sarcastic | 🏛️ Literary & Classical | 💬 Casual Everyday | 🇬🇧 British Colloquial | 🇺🇸 American Slang",\n'
+        '      "modern_equivalent": "how modern everyday speakers express this exact thought simply",\n'
+        '      "origin_story": "1-2 sentence fascinating historical etymology or origin story explaining where this phrase came from",\n'
+        '      "best_use_case": "practical tip on social etiquette and when to use or avoid this phrase in conversation or writing",\n'
+        '      "examples": ["Realistic example sentence 1", "Realistic example sentence 2"],\n'
+        '      "challenge": {\n'
+        '        "scenario": "A concise real-world scenario where a speaker needs to choose the right reaction or phrase",\n'
+        '        "options": ["Option A", "Option B", "Option C"],\n'
+        '        "correct_index": 0,\n'
+        '        "explanation": "Why this option is the most natural and accurate usage."\n'
+        "      }\n"
+        "    }\n"
+        "  ]\n"
+        "}\n\n"
+        "Return ONLY valid JSON matching this schema."
     )
     try:
         result = await provider.generate_json(prompt)
-        if isinstance(result, dict) and "phrases" in result:
+        if isinstance(result, dict) and "phrases" in result and len(result["phrases"]) > 0:
             await database.set_ai_cache(db, cache_key, "slang", result)
             return result
         empty_res = {"phrases": []}

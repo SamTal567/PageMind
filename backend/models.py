@@ -147,7 +147,9 @@ class QuizGenerateRequest(BaseModel):
 
 class QuizQuestion(BaseModel):
     question: str
-    type: Optional[str] = "mcq"  # 'mcq' | 'fill' | 'context'
+    category: Optional[str] = "Word Nuance"  # 'Word Nuance' | 'Real-World Communication' | 'Diction Upgrade' | 'Natural Collocation' | 'Subtext & Rhetoric'
+    target_word: Optional[str] = None       # The specific vocabulary word or phrase for 1-click Word Deck addition
+    type: Optional[str] = "mcq"             # 'mcq' | 'fill' | 'context'
     options: Optional[List[str]] = None
     answer: str
     explanation: Optional[str] = None
@@ -172,11 +174,23 @@ class SlangScanRequest(BaseModel):
     chapter_id: int
 
 
+class SlangChallenge(BaseModel):
+    scenario: str
+    options: List[str]
+    correct_index: int
+    explanation: str
+
+
 class SlangCard(BaseModel):
     phrase: str
     literal_meaning: str
     actual_meaning: str
-    examples: List[str]  # [text_msg, spoken, semi_formal]
+    tone_tag: Optional[str] = "💬 Casual Everyday"
+    modern_equivalent: Optional[str] = None
+    origin_story: Optional[str] = None
+    best_use_case: Optional[str] = None
+    examples: List[str] = []
+    challenge: Optional[SlangChallenge] = None
 
 
 class SlangResponse(BaseModel):

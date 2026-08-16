@@ -12,39 +12,12 @@ This document tracks all discovered bugs, architectural issues, automated unit t
 | **Books & Library** | `GET /books`, `POST /books/upload`, `GET /books/{id}` | 🟢 OPERATIONAL | Automated (Pytest) | PDF upload auto-triggers background RAG indexing |
 | **Chapter Engine** | `GET /books/{id}/chapters/{num}` | 🟢 OPERATIONAL | Automated (Pytest) | Returns chapter text, paragraphs, & hashes |
 | **RAG Vector Search** | `rag.py` / `docs_vec` table | 🟢 OPERATIONAL | Automated (Pytest) | 1536-dim vector normalization & batch indexing |
-| **Scene Visualizer** | `POST /visualize`, `POST /suggest-visuals` | 🟢 OPERATIONAL | Automated (Pytest) | 3-tier context + multi-engine failover |
-| **Word Deck / FSRS** | `POST /words/define`, `POST /words/update-fsrs` | 🟢 OPERATIONAL | Automated (Pytest) | FSRS-4.5 spaced repetition scheduler |
-| **Slang Scanner** | `POST /slang/scan` | 🟢 OPERATIONAL | Automated + Subagent | Cached in `ai_cache` |
-| **Chapter Quiz Engine** | `POST /quiz/generate`, `POST /quiz/submit` | 🟢 OPERATIONAL | Automated + Subagent | Persisted in `quiz_results` |
-| **Chatbot Companion** | `POST /chat`, `GET /books/{id}/chat/{session_id}` | 🟢 OPERATIONAL | Automated + Subagent | Dynamic chapter context & session memory |
-
----
-
-## 🐞 Discovered Issues & Fix Resolutions
-
-### Issue 1: Missing Compound Database Indices
-- **Severity**: Medium (Performance)
-- **Root Cause**: `paragraphs`, `annotations`, `highlights`, and `chat_history` lacked compound indices on frequently queried foreign key fields.
-- **Fix**: Added `idx_paragraphs_hash`, `idx_annotations_hash`, `idx_highlights_chap`, and `idx_chat_session` in `backend/db.py`.
-- **Status**: 🟢 RESOLVED
-
-### Issue 2: Response Validation Missing Field in Quiz Question Model
-- **Severity**: High (Runtime 500 error)
-- **Root Cause**: `QuizQuestion` defined `type: str` as required, but LLMs occasionally omitted `type` when generating questions.
-- **Fix**: Updated `QuizQuestion` model in `models.py` to `type: Optional[str] = "mcq"`.
-- **Status**: 🟢 RESOLVED
-
-### Issue 3: Regex Match Left-to-Right Stopword Bypass in Character Entity Extractor
-- **Severity**: Medium (Functional Logic)
-- **Root Cause**: `_extract_character_entity_name` matched 2-word title-case pairs where word 1 was a sentence starter (e.g. `"Suddenly Elizabeth"`). The stopword check checked `m not in stopwords` against the 2-word string, allowing `"Suddenly"` to bypass the filter.
-- **Fix**: Refactored logic to extract title-case words, filter out stopwords individually (`all(w not in stopwords for w in m.split())`), and pair consecutive valid proper nouns.
-- **Status**: 🟢 RESOLVED (Verified in `test_character_entity_name_extractor`)
-
-### Issue 4: Quiz MCQ Option Comparison Failure in Frontend
-- **Severity**: High (UI Scoring Glitch)
-- **Root Cause**: In `Quiz/index.jsx`, options returned by LLM included prefix labels (e.g. `"A: Darker stories"`), whereas `currentQ.answer` was `"A"` or `"Darker stories"`. Simple string comparison `selectedOption === currentQ.answer` evaluated to `false`, awarding 0% score even when the user picked the right answer.
-- **Fix**: Implemented `checkAnswerMatch` helper in `Quiz/index.jsx` to strip prefix labels (`"A: "`, `"B: "`), check letter indices, and handle substring matches cleanly.
-- **Status**: 🟢 RESOLVED
+| **Annotations & Journal** | `POST /books/{id}/annotations`, `GET /books/{id}/annotations`, `DELETE /books/{id}/annotations/{id}` | 🟢 OPERATIONAL | Automated (Pytest 11/11) | Context-rich modal, inline callouts, and full-featured Reading Journal with MD/Notion export |
+| **Word Deck / FSRS** | `POST /word/define`, `PATCH /words/{id}/fsrs`, `DELETE /words/{id}` | 🟢 OPERATIONAL | Automated (Pytest) | FSRS-4.5 spaced repetition scheduler with 3D flip cards |
+| **Slang & Idioms Coach** | `POST /slang/scan` | 🟢 OPERATIONAL | Automated (Pytest 11/11) | Tone badges, modern translations, etymology stories, micro-challenges & 1-click Word Deck sync |
+| **Chapter Quiz Engine** | `POST /quiz/generate`, `POST /quiz/submit` | 🟢 OPERATIONAL | Automated (Pytest 11/11) | Upgraded to 10-12 Qs for Vocab & Communication with 1-click Word Deck add |
+| **Gallery / Wiki** | `GET /books/{id}/gallery`, `POST /gallery/add`, `DELETE /gallery/{id}` | 🟢 OPERATIONAL | Automated (Pytest 11/11) | Character and lore wiki gallery with category filters |
+| **Chatbot Companion** | `POST /chat`, `GET /books/{id}/chat/{session_id}` | 🟢 OPERATIONAL | Automated (Pytest 11/11) | Dynamic chapter context & session memory |
 
 ---
 
@@ -55,19 +28,21 @@ Executed `pytest backend/tests/test_api.py -v`:
 ```
 ============================= test session starts =============================
 platform win32 -- Python 3.12.10, pytest-8.3.2, pluggy-1.6.0
-collected 9 items
+collected 11 items
 
-tests/test_api.py::test_health_endpoint PASSED                           [ 11%]
-tests/test_api.py::test_list_books_endpoint PASSED                       [ 22%]
-tests/test_api.py::test_get_single_book_endpoint PASSED                  [ 33%]
-tests/test_api.py::test_slang_scan_endpoint PASSED                       [ 44%]
-tests/test_api.py::test_quiz_generate_endpoint PASSED                    [ 55%]
-tests/test_api.py::test_quiz_submit_endpoint PASSED                      [ 66%]
-tests/test_api.py::test_chat_endpoint PASSED                             [ 77%]
-tests/test_api.py::test_vector_dimension_normalizer PASSED               [ 88%]
-tests/test_api.py::test_character_entity_name_extractor PASSED           [100%]
+tests/test_api.py::test_health_endpoint PASSED                           [  9%]
+tests/test_api.py::test_list_books_endpoint PASSED                       [ 18%]
+tests/test_api.py::test_get_single_book_endpoint PASSED                  [ 27%]
+tests/test_api.py::test_slang_scan_endpoint PASSED                       [ 36%]
+tests/test_api.py::test_quiz_generate_endpoint PASSED                    [ 45%]
+tests/test_api.py::test_quiz_submit_endpoint PASSED                      [ 54%]
+tests/test_api.py::test_chat_endpoint PASSED                             [ 63%]
+tests/test_api.py::test_vector_dimension_normalizer PASSED               [ 72%]
+tests/test_api.py::test_character_entity_name_extractor PASSED           [ 81%]
+tests/test_api.py::test_gallery_endpoints PASSED                         [ 90%]
+tests/test_api.py::test_annotations_endpoints PASSED                     [100%]
 
-======================== 9 passed, 1 warning in 6.98s =========================
+======================= 11 passed, 1 warning in 17.72s ========================
 ```
 
 ---
@@ -78,6 +53,8 @@ The browser subagent executed full visual QA across `http://localhost:5173`:
 
 1. **Library View**: Verified grid layout, book cards, cover thumbnails, and PDF upload dropzone.
 2. **Reader Engine**: Verified reader canvas layout, header title, chapter sidebar toggle, font size buttons, and RSVP speed reader.
-3. **Slang & Idioms Deck (`🔥 Slang`)**: Opened popover on Chapter 2, verified idiom phrase cards, literal vs actual comparison boxes, and example usages.
-4. **Chapter Quiz (`📝 Quiz`)**: Generated Chapter 2 quiz, completed all questions, verified option feedback and score summary screen.
-5. **Chatbot Companion**: Opened sidebar, sent `"Summarize this chapter"`, verified assistant response, and verified `+ New Chat` session reset.
+3. **Reading Notes & Annotations Journal (`📓 Journal`)**: Verified top header trigger, timeline feed, emoji filter pills, live search bar, direct reader paragraph jump, and Markdown/Notion export.
+4. **Annotation Modal & Inline Callouts**: Verified passage context snippet preview, emoji reactions tray, 1-tap quick tags, and inline editorial margin callout card with hover edit/delete actions.
+5. **Idioms & Slang Coach (`🔥 Slang`)**: Opened popover on Chapter 2, verified tone badges, literal vs actual comparison, modern everyday phrasing, etymology origin card, 1-click Word Deck sync, and interactive micro-challenges.
+6. **Chapter Quiz (`📝 Quiz`)**: Generated Chapter 2 quiz, completed 10-12 questions, verified question map navigator, category badges, and score summary screen with 1-click Word Deck chips.
+7. **Chatbot Companion**: Opened sidebar, sent `"Summarize this chapter"`, verified assistant response, and verified `+ New Chat` session reset.

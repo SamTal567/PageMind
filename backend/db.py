@@ -628,15 +628,45 @@ async def insert_annotation(db: aiosqlite.Connection, book_id: int, para_hash: s
 
 async def list_annotations(db: aiosqlite.Connection, book_id: int) -> List[dict]:
     cur = await db.execute(
-        "SELECT * FROM annotations WHERE book_id=? ORDER BY created_at", (book_id,)
+        """SELECT a.*, 
+                  p.text AS paragraph_text, 
+                  p.para_index AS paragraph_index,
+                  c.number AS chapter_num, 
+                  c.title AS chapter_title
+           FROM annotations a
+           LEFT JOIN paragraphs p ON a.book_id = p.book_id AND a.para_hash = p.para_hash
+           LEFT JOIN chapters c ON a.chapter_id = c.id
+           WHERE a.book_id = ?
+           ORDER BY a.created_at DESC""",
+        (book_id,)
     )
     rows = await cur.fetchall()
     result = []
     for r in rows:
         d = dict(r)
-        d["emojis"] = json.loads(d["emojis"])
+        d["emojis"] = json.loads(d["emojis"]) if d.get("emojis") else []
         result.append(d)
     return result
+
+
+async def delete_annotation(db: aiosqlite.Connection, book_id: int, annotation_id: int) -> bool:
+    """Delete an annotation by ID."""
+    cur = await db.execute(
+        "DELETE FROM annotations WHERE id=? AND book_id=?",
+        (annotation_id, book_id),
+    )
+    await db.commit()
+    return cur.rowcount > 0
+
+
+async def delete_annotation_by_hash(db: aiosqlite.Connection, book_id: int, para_hash: str) -> bool:
+    """Delete an annotation by paragraph hash."""
+    cur = await db.execute(
+        "DELETE FROM annotations WHERE para_hash=? AND book_id=?",
+        (para_hash, book_id),
+    )
+    await db.commit()
+    return cur.rowcount > 0
 
 
 # ─── Images ───────────────────────────────────────────────────────────────────

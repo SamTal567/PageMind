@@ -8,7 +8,6 @@ import styles from './HighlightMenu.module.css'
 const ACTIONS = [
   { id: 'yellow',   label: 'Save Quote', color: 'var(--pm-color-highlight-yellow)', accent: '#D4A100' },
   { id: 'green',    label: 'Define',     color: 'var(--pm-color-highlight-green)',  accent: '#2E8B57' },
-  { id: 'pink',     label: 'Visualise',  color: 'var(--pm-color-highlight-pink)',   accent: '#C2507A' },
   { id: 'rsvp',     label: 'Speed Read', color: 'var(--pm-color-bg-tertiary)',      accent: '#6366F1' },
   { id: 'annotate', label: 'Annotate',   color: 'var(--pm-color-text-primary)',     accent: '#8B4513' },
 ]

@@ -42,21 +42,12 @@ export function useChapterVisuals(bookId, chapterNum) {
         const images = data?.images || []
         if (images.length > 0) {
           setVisualMap(mapImages(images))
-        } else {
-          // 2. No cache — trigger auto-scan & generation
-          setGenerating(true)
-          suggestVisuals(bookId, chapterNum)
-            .then((result) => {
-              const imgs = result?.images || []
-              setVisualMap(mapImages(imgs))
-            })
-            .catch(() => {})
-            .finally(() => setGenerating(false))
         }
+        // Auto-generation paused for now as requested
       })
       .catch(() => {})
   }, [bookId, chapterNum])
 
-  return { visualMap, generating }
+  return { visualMap, generating: false }
 }
 

@@ -37,6 +37,7 @@ export default function ReaderHeader({
   toggleSidebar,
   isSidebarOpen,
   onOpenGallery,
+  onOpenJournal,
 }) {
   const { readingMode, setReadingMode } = useReaderStore()
   const toggleWordDeck = useUiStore((s) => s.toggleWordDeck)
@@ -57,6 +58,16 @@ export default function ReaderHeader({
       </button>
       <span className={styles.chapterIndicator} title={headerText}>{headerText}</span>
       <div className={styles.topBarRight}>
+        <button
+          className={styles.settingsBtn}
+          onClick={onOpenJournal}
+          aria-label="Reading Notes & Annotations Journal"
+          title="Reading Notes & Annotations Journal"
+          style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '13px' }}
+        >
+          📓 Journal
+        </button>
+
         <button
           className={styles.settingsBtn}
           onClick={onOpenGallery}

@@ -1,12 +1,12 @@
 import { useCallback, useRef } from 'react'
 import { useUiStore } from '../../store'
+import { deleteAnnotationByHash } from '../../api/annotations'
 import styles from './AnnotatedParagraph.module.css'
 
 /**
  * Wraps a paragraph with:
- * - Right-click / long-press / note icon click to open annotation modal
- * - Note icon if annotation has a note
- * - Emoji badges if annotation has emojis
+ * - Hover / click note icon to open annotation modal
+ * - Styled inline callout card with reactions, note, edit & delete controls
  */
 export default function AnnotatedParagraph({
   children,
@@ -17,16 +17,39 @@ export default function AnnotatedParagraph({
   onAnnotationSaved,
 }) {
   const openModal = useUiStore((s) => s.openModal)
+  const addToast = useUiStore((s) => s.addToast)
   const longPressTimer = useRef(null)
+
+  // Extract raw string representation of children for context preview
+  const getRawText = () => {
+    if (typeof children === 'string') return children
+    if (Array.isArray(children)) {
+      return children.map((c) => (typeof c === 'string' ? c : c?.props?.children || '')).join('')
+    }
+    return children?.props?.children || ''
+  }
 
   const handleOpenAnnotation = useCallback((e) => {
     if (e) e.preventDefault()
     openModal('annotate', {
       paraHash,
+      passageText: getRawText(),
       noteText: annotation?.note_text,
       emojis: annotation?.emojis,
     })
-  }, [openModal, paraHash, annotation])
+  }, [openModal, paraHash, annotation, children])
+
+  const handleDeleteAnnotation = useCallback(async (e) => {
+    if (e) e.stopPropagation()
+    if (!bookId || !paraHash) return
+    try {
+      await deleteAnnotationByHash(bookId, paraHash)
+      addToast('Annotation deleted', 'info')
+      onAnnotationSaved?.()
+    } catch (err) {
+      addToast(`Failed to delete: ${err.message}`, 'error')
+    }
+  }, [bookId, paraHash, addToast, onAnnotationSaved])
 
   const onTouchStart = useCallback(() => {
     longPressTimer.current = setTimeout(() => {
@@ -38,7 +61,7 @@ export default function AnnotatedParagraph({
     clearTimeout(longPressTimer.current)
   }, [])
 
-  const hasNote = annotation?.note_text
+  const hasNote = Boolean(annotation?.note_text)
   const emojis = annotation?.emojis || []
 
   return (
@@ -52,11 +75,12 @@ export default function AnnotatedParagraph({
     >
       <div className={styles.paraContent}>
         {children}
-        {/* Always show annotate button (visible on hover/focus), filled if has note */}
+        {/* Note icon button */}
         <button
-          className={`${styles.noteIcon} ${hasNote ? styles.noteIconActive : ''}`}
+          className={`${styles.noteIcon} ${hasNote || emojis.length > 0 ? styles.noteIconActive : ''}`}
           onClick={handleOpenAnnotation}
-          aria-label={hasNote ? 'View note' : 'Add annotation'}
+          aria-label={hasNote ? 'Edit note' : 'Add annotation'}
+          title={hasNote ? 'Edit annotation' : 'Add note / reaction'}
         >
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M14 10l-4 4H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7z" />
@@ -66,20 +90,47 @@ export default function AnnotatedParagraph({
         </button>
       </div>
 
+      {/* Inline Annotation Callout */}
       {(emojis.length > 0 || hasNote) && (
-        <div className={styles.annotationFooter}>
-          {emojis.length > 0 && (
-            <div className={styles.emojiBadges} role="group" aria-label="Emoji reactions">
-              {emojis.map((emoji, i) => (
-                <span key={i} className={styles.emojiBadge} role="img" aria-label={`Reaction: ${emoji}`}>{emoji}</span>
-              ))}
+        <div className={styles.annotationCallout}>
+          <div className={styles.calloutAccent} />
+          
+          <div className={styles.calloutMain}>
+            <div className={styles.calloutHeader}>
+              {emojis.length > 0 && (
+                <div className={styles.emojiBadges}>
+                  {emojis.map((emoji, i) => (
+                    <span key={i} className={styles.emojiBadge} role="img" aria-label={`Reaction: ${emoji}`}>{emoji}</span>
+                  ))}
+                </div>
+              )}
+              
+              <div className={styles.calloutActions}>
+                <button
+                  type="button"
+                  className={styles.inlineActionBtn}
+                  onClick={handleOpenAnnotation}
+                  title="Edit Note"
+                >
+                  ✏️ Edit
+                </button>
+                <button
+                  type="button"
+                  className={styles.inlineActionBtn}
+                  onClick={handleDeleteAnnotation}
+                  title="Delete Note"
+                >
+                  🗑️
+                </button>
+              </div>
             </div>
-          )}
-          {hasNote && (
-            <div className={styles.inlineNoteCard} role="complementary" aria-label="Annotation note">
-              {annotation.note_text}
-            </div>
-          )}
+
+            {hasNote && (
+              <div className={styles.noteBody}>
+                {annotation.note_text}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

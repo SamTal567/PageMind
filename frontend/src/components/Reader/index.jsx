@@ -15,6 +15,7 @@ import { useChapterVisuals } from '../../hooks/useChapterVisuals'
 import { useHighlights } from '../../hooks/useHighlights.jsx'
 import { useAnnotations } from '../../hooks/useAnnotations'
 import Annotations from '../Annotations'
+import Journal from '../Annotations/Journal'
 import RSVP from '../RSVP'
 import Chatbot from '../Chatbot'
 import WordDeck from '../WordDeck'
@@ -55,6 +56,7 @@ export default function Reader() {
   const [isSlangOpen, setIsSlangOpen] = useState(false)
   const [isQuizOpen, setIsQuizOpen] = useState(false)
   const [isGalleryOpen, setIsGalleryOpen] = useState(false)
+  const [isJournalOpen, setIsJournalOpen] = useState(false)
   
   const addToast = useUiStore((s) => s.addToast)
 
@@ -214,7 +216,24 @@ export default function Reader() {
           toggleSidebar={toggleSidebar}
           isSidebarOpen={isSidebarOpen}
           onOpenGallery={() => setIsGalleryOpen(true)}
+          onOpenJournal={() => setIsJournalOpen(true)}
         />
+
+        {isJournalOpen && (
+          <Journal
+            bookId={bookId}
+            bookTitle={currentBook?.title}
+            onClose={() => setIsJournalOpen(false)}
+            onJumpToPara={(paraHash) => {
+              setTimeout(() => {
+                const el = document.querySelector(`[data-para-hash="${paraHash}"]`)
+                if (el) {
+                  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                }
+              }, 150)
+            }}
+          />
+        )}
 
         {isGalleryOpen && (
           <Gallery
@@ -299,15 +318,16 @@ export default function Reader() {
                 left: '50%',
                 transform: 'translate(-50%, -50%)',
                 zIndex: 301,
-                width: 'min(440px, calc(100vw - 2rem))',
+                width: 'min(460px, calc(100vw - 2rem))',
                 maxHeight: 'calc(100vh - 4rem)',
                 overflowY: 'auto',
               }}
             >
               <Annotations 
                 bookId={bookId} 
-                chapterId={currentChapter}
+                chapterId={modalPayload?.chapterId || currentChapter}
                 paraHash={modalPayload?.paraHash}
+                passageText={modalPayload?.passageText || modalPayload?.text}
                 existingNote={modalPayload?.noteText}
                 existingEmojis={modalPayload?.emojis}
                 onClose={closeModal}

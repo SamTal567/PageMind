@@ -15,3 +15,13 @@ export async function listAnnotations(bookId) {
   const { data } = await apiClient.get(`/books/${bookId}/annotations`)
   return data
 }
+
+export async function deleteAnnotation(bookId, annotationId) {
+  const { data } = await apiClient.delete(`/books/${bookId}/annotations/${annotationId}`)
+  return data
+}
+
+export async function deleteAnnotationByHash(bookId, paraHash) {
+  const { data } = await apiClient.delete(`/books/${bookId}/annotations/para/${paraHash}`)
+  return data
+}

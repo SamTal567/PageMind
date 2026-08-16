@@ -2,18 +2,32 @@ import pytest
 from fastapi.testclient import TestClient
 import sys
 import os
+import asyncio
 
 # Ensure backend root is in sys.path
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if backend_dir not in sys.path:
+    sys.path.insert(0, backend_dir)
 
+import db as database
 from main import app
 from rag import _normalize_embedding_dim
 from services.image_service import _extract_character_entity_name
 
-client = TestClient(app)
+
+@pytest.fixture(scope="session", autouse=True)
+def init_test_database():
+    """Ensure SQLite database and tables are created before running tests."""
+    asyncio.run(database.init_db())
 
 
-def test_health_endpoint():
+@pytest.fixture
+def client():
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def test_health_endpoint(client):
     """Verify backend health endpoint returns 200 OK."""
     response = client.get("/health")
     assert response.status_code == 200
@@ -22,20 +36,20 @@ def test_health_endpoint():
     assert data["service"] == "pagemind-api"
 
 
-def test_list_books_endpoint():
+def test_list_books_endpoint(client):
     """Verify listing books returns 200 OK and a list."""
     response = client.get("/books")
     assert response.status_code == 200
     assert isinstance(response.json(), list)
 
 
-def test_get_single_book_endpoint():
+def test_get_single_book_endpoint(client):
     """Verify fetching single book returns 200 or 404 cleanly."""
     response = client.get("/books/1")
     assert response.status_code in (200, 404)
 
 
-def test_slang_scan_endpoint():
+def test_slang_scan_endpoint(client):
     """Verify slang scan endpoint accepts valid payload and returns 200 or 404."""
     response = client.post("/slang/scan", json={"book_id": 1, "chapter_id": 1})
     assert response.status_code in (200, 404)
@@ -43,7 +57,7 @@ def test_slang_scan_endpoint():
         assert "phrases" in response.json()
 
 
-def test_quiz_generate_endpoint():
+def test_quiz_generate_endpoint(client):
     """Verify quiz generation endpoint returns questions array."""
     response = client.post("/quiz/generate", json={"book_id": 1, "chapter_id": 1})
     assert response.status_code in (200, 404)
@@ -51,23 +65,23 @@ def test_quiz_generate_endpoint():
         assert "questions" in response.json()
 
 
-def test_quiz_submit_endpoint():
+def test_quiz_submit_endpoint(client):
     """Verify quiz submit endpoint saves quiz score."""
     payload = {
         "book_id": 1,
         "chapter_id": 1,
-        "score": 5,
-        "total": 5,
+        "score": 10,
+        "total": 10,
         "answers": [{"question": "Q1", "correct": True}]
     }
     response = client.post("/quiz/submit", json=payload)
     assert response.status_code == 200
     data = response.json()
     assert data["ok"] is True
-    assert data["score"] == 5
+    assert data["score"] == 10
 
 
-def test_chat_endpoint():
+def test_chat_endpoint(client):
     """Verify chat endpoint with dynamic session and chapter_num."""
     payload = {
         "book_id": 1,
@@ -82,12 +96,14 @@ def test_chat_endpoint():
 
 
 def test_vector_dimension_normalizer():
-    """Verify vector dimension normalization zero-pads or truncates to 1536."""
+    """Verify vector dimension normalization zero-pads or truncates to 1536 with unit L2 norm."""
     short_vec = [0.1] * 768
     norm_short = _normalize_embedding_dim(short_vec, target_dim=1536)
     assert len(norm_short) == 1536
-    assert norm_short[0] == 0.1
+    assert norm_short[0] > 0
     assert norm_short[768] == 0.0
+    # Vector length should have unit norm
+    assert round(sum(x * x for x in norm_short), 2) == 1.0
 
     long_vec = [0.5] * 2000
     norm_long = _normalize_embedding_dim(long_vec, target_dim=1536)
@@ -109,7 +125,7 @@ def test_character_entity_name_extractor():
     assert name2 != "The"
 
 
-def test_gallery_endpoints():
+def test_gallery_endpoints(client):
     """Verify listing gallery entities, adding card, and deleting card."""
     add_resp = client.post("/gallery/add", json={
         "book_id": 1,
@@ -123,8 +139,43 @@ def test_gallery_endpoints():
 
     list_resp = client.get("/books/1/gallery")
     assert list_resp.status_code == 200
-    assert isinstance(list_resp.json(), list)
+    assert any(item["id"] == ent_id for item in list_resp.json())
 
     del_resp = client.delete(f"/gallery/{ent_id}")
     assert del_resp.status_code == 200
     assert del_resp.json()["ok"] is True
+
+
+def test_annotations_endpoints(client):
+    """Verify creating, listing with rich fields, and deleting annotations."""
+    # 1. Create annotation with note and emoji reactions
+    create_resp = client.post("/books/1/annotations", json={
+        "book_id": 1,
+        "para_hash": "test_para_hash_123",
+        "chapter_id": 1,
+        "note_text": "An intriguing reflection on human nature #insight",
+        "emojis": ["💡", "🔥"]
+    })
+    assert create_resp.status_code == 200
+    ann_id = create_resp.json()["id"]
+    assert ann_id > 0
+
+    # 2. List annotations
+    list_resp = client.get("/books/1/annotations")
+    assert list_resp.status_code == 200
+    anns = list_resp.json()
+    assert isinstance(anns, list)
+    target = next((a for a in anns if a["para_hash"] == "test_para_hash_123"), None)
+    assert target is not None
+    assert target["note_text"] == "An intriguing reflection on human nature #insight"
+    assert "💡" in target["emojis"]
+    assert "🔥" in target["emojis"]
+
+    # 3. Delete annotation by ID
+    del_resp = client.delete(f"/books/1/annotations/{ann_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["ok"] is True
+
+    # 4. Verify gone from listing
+    list_after = client.get("/books/1/annotations")
+    assert not any(a["id"] == ann_id for a in list_after.json())

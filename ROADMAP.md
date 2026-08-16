@@ -127,10 +127,11 @@ If a new AI agent is picking up this project, here is the current state of the c
   - [x] Connect selection to backend `POST /highlights` anchored by `para_hash`.
   - [x] Viewport boundary clamping ensuring menus never render offscreen + deterministic selection hashing.
   - [x] Full highlight deletion support (`DELETE /books/{book_id}/highlights/{highlight_id}`).
-- [x] **Subtask 4.2: Paragraph Annotation & Emoji Drawer**
-  - [x] Free-form text note drawer + 9 emoji reactions (`💭 🔥 ❤️ ⭐ 🤔 😤 💡 😂 🌟`).
-- [x] **Subtask 4.3: Annotation Journal View**
-  - [x] Chronological diary of book highlights and notes with nested multi-color highlight span preservation.
+- [x] **Subtask 4.2: Paragraph Annotation & Context-Rich Modal**
+  - [x] Redesigned Annotation modal with passage context snippet preview (`Cormorant Garamond`), curated emoji reaction tray (`💭 🔥 ❤️ ⭐ 💡 🤔 😤 😂 🌟 📌`), 1-tap quick tags (`#insight`, `#favorite`, `#character`, `#theme`, `#question`), and 1-click delete/remove action.
+  - [x] Luxury inline editorial margin callouts with theme accent border, emoji reaction row, and instant hover edit/delete controls.
+- [x] **Subtask 4.3: Reading Notes & Annotations Journal Drawer**
+  - [x] Full-fledged central reading journal drawer (`frontend/src/components/Annotations/Journal.jsx`) with live search across notes & quoted passages, emoji filter pills, chapter selectors, 1-click smooth jump to reader paragraph, and 1-click **Export to Markdown (`.md`)** & **Copy for Notion/Obsidian**.
 
 ---
 
@@ -147,35 +148,34 @@ If a new AI agent is picking up this project, here is the current state of the c
 ---
 
 ### Task 6: AI Feature 2 — AI Scene Visualizer
-- [x] **Subtask 6.1: Multi-Engine Visualization API (`POST /visualize` & `POST /auto-visualize`)**
-  - [x] 3-tier context pipeline (passage + adjacent chapter paragraphs + RAG vector search) + LLM Art Director (`gpt-4o-mini`).
-  - [x] **Multi-Engine Hybrid Pipeline**: Active AI Provider (DALL-E 3) -> Fast Pollinations Engine (`model=turbo`, 10s timeout failover) -> Curated Atmospheric Unsplash Scene Fallback -> Fail-safe SVG Canvas. 100% fail-safe image delivery guarantee.
-  - [x] Saved to `/storage/images/` and cached in SQLite `images` and `chapter_visuals` tables.
-  - [x] Automatic chapter transition visual scene detection picking top 1-2 visual paragraphs per chapter.
-- [x] **Subtask 6.2: Scene Visualizer UI & Lightbox**
-  - [x] Modal with mode cards (`Scene`, `Character`, `Mood`, `Abstract`).
-  - [x] Dynamic backend URL resolution via `resolveImageUrl` utility (no hardcoded localhost paths).
-  - [x] Render artwork inline beneath paragraphs with `"🎨 Key Scene"` badge + click-to-expand Lightbox view.
+- [x] **Subtask 6.1: Multi-Engine Visualization API (`POST /visualize` & `POST /auto-visualize`)** *(Feature paused for dedicated future enhancement)*
+  - [x] Auto-generation in `useChapterVisuals.js` disabled and "Visualise" removed from active HighlightMenu to focus on core reading & vocabulary tools.
+- [x] **Subtask 6.2: Scene Visualizer UI & Lightbox** *(Paused)*
 
 ---
 
-### Task 7: AI Feature 3 — Slang & Idioms Scanner
-- [x] **Subtask 7.1: Slang Scan API (`POST /slang/scan`)**
-  - [x] Scan comprehensive chapter text (up to 14k characters) for slang, figures of speech, & idioms. Returns literal vs actual meaning + 2 usage examples. Cached in SQLite `ai_cache`.
-  - [x] Fixed empty response caching to eliminate redundant AI calls on formal chapters.
-- [x] **Subtask 7.2: Swipeable Cards UI (`frontend/src/components/SlangDeck/`)**
-  - [x] Instagram-story-style popover card deck with top segmented progress bars, comparison badges, and keyboard navigation.
-  - [x] Touch swipe gesture support (`onTouchStart`, `onTouchMove`, `onTouchEnd`) for fluid mobile navigation.
+### Task 7: AI Feature 3 — Idioms, Slang & Cultural Expressions Coach (Upgraded)
+- [x] **Subtask 7.1: Idioms & Real-World Communication API (`POST /slang/scan`)**
+  - [x] Scans chapter excerpt (up to 14k chars) for 4 to 8 distinctive idioms, figures of speech, & cultural colloquialisms.
+  - [x] Returns rich communication metadata: `tone_tag` (`💼 Workplace`, `🎭 Humorous`, `🏛️ Literary`, `💬 Casual`), `modern_equivalent` (plain modern everyday translation), `origin_story` (fascinating etymology/backstory), `best_use_case` (social etiquette & conversation tips), 2 realistic examples, and interactive `challenge` scenario. Cached under `slang_v2_ch_` in SQLite `ai_cache`.
+- [x] **Subtask 7.2: Interactive Slang Deck UI with Micro-Challenges & FSRS Sync**
+  - [x] Instagram-story-style popover deck with top clickable segmented progress bars, tone badges, side-by-side comparison (🛑 Literal vs 💡 Actual), modern translation card, and etymology backstory callout.
+  - [x] **1-Click "➕ Add to Word Deck"**: Directly syncs any featured idiom into the `ts-fsrs` spaced repetition deck.
+  - [x] **"🎯 Test Yourself" Micro-Challenge Tab**: Interactive multiple-choice scenario for each idiom with immediate validation and explanation.
+  - [x] Touch swipe gestures (`onTouchStart`, `onTouchMove`, `onTouchEnd`) and keyboard navigation (`←`, `→`, `Space`, `Esc`).
 
 ---
 
-### Task 8: AI Feature 4 — AI Chapter Quiz Generator
-- [x] **Subtask 8.1: Chapter Quiz API (`POST /quiz/generate` & `POST /quiz/submit`)**
-  - [x] Merges chapter text (up to 14k characters) + target green vocabulary words to output 5–7 questions JSON (MCQs, fill-in-the-blank) cached in `ai_cache`.
+### Task 8: AI Feature 4 — Vocabulary & Communication Quiz Engine (Upgraded)
+- [x] **Subtask 8.1: Comprehensive Vocabulary & Communication API (`POST /quiz/generate` & `POST /quiz/submit`)**
+  - [x] Generates **10 to 12 rich questions** across 5 pedagogical archetypes: `Word Nuance`, `Real-World Communication`, `Diction Upgrade`, `Natural Collocation`, and `Subtext & Rhetoric`.
+  - [x] Returns `category` and `target_word` metadata for every question with practical speech/writing explanations, cached under `quiz_v2_...` in SQLite `ai_cache`.
   - [x] Persists user quiz attempt score & answers in SQLite `quiz_results` table.
-  - [x] Added `GET /books/{book_id}/chapters/{chapter_id}/quiz-results` endpoint to retrieve attempt history and high scores.
-- [x] **Subtask 8.2: Interactive Quiz UI (`frontend/src/components/Quiz/`)**
-  - [x] Step-by-step quiz screen with resilient multi-strategy answer matcher (`checkAnswerMatch`), instant option validation, explanation badges, accuracy percentage, and score breakdown.
+- [x] **Subtask 8.2: Interactive Quiz UI with 1-Click Word Deck Integration (`frontend/src/components/Quiz/`)**
+  - [x] Question map navigator pills showing progress and real-time status across 10–12 questions.
+  - [x] Distinct category badges (`🎯 Word Nuance`, `💬 Communication`, `✨ Diction Upgrade`, `🧩 Collocation`, `🔍 Subtext & Rhetoric`).
+  - [x] **1-Click "➕ Add to Word Deck" button**: Instantly save any target word encountered in the quiz directly into the FSRS Spaced Repetition deck.
+  - [x] Comprehensive completion screen with target word review chips and score calculation.
 
 ---
 
