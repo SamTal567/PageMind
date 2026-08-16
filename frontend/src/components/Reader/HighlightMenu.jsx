@@ -39,7 +39,24 @@ export default function HighlightMenu({ bookId, onHighlightSaved }) {
   if (activeModal !== 'highlight-menu') return null
 
   const selectedText = modalPayload?.text || ''
-  const paraHash = modalPayload?.paraHash || String(selectedText.slice(0, 40).length) // fallback hash
+
+  // Deterministic fallback hash if DOM node wasn't directly inside a data-para-hash element
+  const getStableHash = (text) => {
+    let hash = 0
+    for (let i = 0; i < text.length; i++) {
+      hash = (hash << 5) - hash + text.charCodeAt(i)
+      hash |= 0
+    }
+    return Math.abs(hash).toString(16).slice(0, 8)
+  }
+
+  const paraHash = modalPayload?.paraHash || (selectedText ? getStableHash(selectedText) : 'fallback')
+
+  // Clamp popup position to stay comfortably within the browser viewport
+  const rawX = modalPayload?.x ?? 300
+  const rawY = modalPayload?.y ?? 200
+  const clampedX = Math.max(120, Math.min(rawX, window.innerWidth - 120))
+  const clampedY = rawY < 75 ? rawY + 35 : rawY // Flip below selection if too close to top
 
   async function handleAction(colorId) {
     setLoading(colorId)
@@ -112,8 +129,8 @@ export default function HighlightMenu({ bookId, onHighlightSaved }) {
         aria-label="Highlight options"
         className={styles.menu}
         style={{
-          top: `${modalPayload?.y ?? 200}px`,
-          left: `${modalPayload?.x ?? 300}px`,
+          top: `${clampedY}px`,
+          left: `${clampedX}px`,
         }}
       >
         <div className={styles.arrow} />

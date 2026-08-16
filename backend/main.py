@@ -29,7 +29,7 @@ import gemini
 import rag
 import parser as pdf_parser
 import services.image_service as image_service
-from ai_provider.registry import get_provider, set_provider, get_config as get_ai_config
+from ai_provider.registry import get_provider, set_provider, get_config as get_ai_config, get_provider_info
 
 from models import (
     BookRecord, BookUploadResponse, BookUpdate,
@@ -45,6 +45,7 @@ from models import (
     HighlightCreate, HighlightRecord,
     BookmarkCreate, BookmarkRecord,
     GalleryAddRequest, GalleryBioRequest, GalleryEntityRecord,
+    AISettingsRequest, AISettingsResponse,
 )
 
 STORAGE_PATH = os.getenv("STORAGE_PATH", "./storage")
@@ -318,6 +319,16 @@ async def list_highlights(book_id: int, chapter: int | None = None, db=Depends(g
     return await database.list_highlights(db, book_id, chapter)
 
 
+@app.delete("/books/{book_id}/highlights/{highlight_id}", tags=["highlights"])
+async def delete_highlight(book_id: int, highlight_id: int, db=Depends(get_db)):
+    """Delete a highlight by ID."""
+    deleted = await database.delete_highlight(db, book_id, highlight_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Highlight not found")
+    return {"ok": True, "message": "Highlight deleted"}
+
+
+
 # ─── Bookmarks ──────────────────────────────────────────────────────────────
 
 @app.post("/books/{book_id}/bookmarks", tags=["bookmarks"])
@@ -504,7 +515,16 @@ async def define_word(req: WordDefineRequest, db=Depends(get_db)):
 @app.patch("/words/{word_id}/fsrs", tags=["vocabulary"])
 async def update_word_fsrs(word_id: int, req: FsrsUpdateRequest, db=Depends(get_db)):
     """Update FSRS scheduling state for a flashcard after review."""
-    await database.update_word_fsrs(db, word_id, req.dict())
+    await database.update_word_fsrs(db, word_id, req.model_dump())
+    return {"ok": True, "id": word_id}
+
+
+@app.delete("/words/{word_id}", tags=["vocabulary"])
+async def delete_word(word_id: int, db=Depends(get_db)):
+    """Delete a word card from the deck."""
+    deleted = await database.delete_word_card(db, word_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Word card not found")
     return {"ok": True, "id": word_id}
 
 
@@ -514,6 +534,7 @@ async def list_word_cards(book_id: int, db=Depends(get_db)):
     return await database.list_word_cards(db, book_id)
 
 
+
 # ─── Quiz ─────────────────────────────────────────────────────────────────────
 
 @app.post("/quiz/generate", response_model=QuizResponse, tags=["ai"])
@@ -521,23 +542,27 @@ async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
     """Generate chapter quiz questions using active AI provider (cached in SQLite)."""
     cache_key = f"quiz_ch_{req.book_id}_{req.chapter_id}"
     cached = await database.get_ai_cache(db, cache_key)
-    if isinstance(cached, dict) and "questions" in cached and len(cached["questions"]) > 0:
+    if isinstance(cached, dict) and "questions" in cached:
         return cached
 
+    # req.chapter_id is the chapter *number* (position), not the DB row ID
     chapter = await database.get_chapter_text(db, req.book_id, req.chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found")
 
+    # Resolve the DB row ID so vocab filtering matches word_deck.chapter_id correctly
+    chapter_row_id = await database.resolve_chapter_id(db, req.book_id, req.chapter_id)
     words_raw = await database.list_word_cards(db, req.book_id)
-    vocab = [w["word"] for w in words_raw if w["chapter_id"] == req.chapter_id]
+    vocab = [w["word"] for w in words_raw if w["chapter_id"] == chapter_row_id]
 
     provider = get_provider()
     words_str = ", ".join(vocab) if vocab else "none"
+    chapter_excerpt = chapter['text_content'][:14000]
     prompt = (
         "You are an educational quiz generator for a literary reading companion app. "
         "Given a chapter text excerpt and target vocabulary words, generate 5 engaging, educational quiz questions as JSON.\n\n"
         f"Target Vocabulary words: {words_str}\n\n"
-        f"Chapter text (excerpt):\n{chapter['text_content'][:4000]}\n\n"
+        f"Chapter text (excerpt):\n{chapter_excerpt}\n\n"
         "Return strictly JSON with this exact structure:\n"
         '{"questions": ['
         '{"question": "What does...", "type": "mcq", "options": ["A", "B", "C", "D"], "answer": "A", "explanation": "Because..."}'
@@ -548,7 +573,9 @@ async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
         if isinstance(result, dict) and "questions" in result:
             await database.set_ai_cache(db, cache_key, "quiz", result)
             return result
-        return {"questions": []}
+        empty_res = {"questions": []}
+        await database.set_ai_cache(db, cache_key, "quiz", empty_res)
+        return empty_res
     except Exception as e:
         log.error("Quiz generation error: %s", e)
         raise HTTPException(status_code=502, detail=f"AI Provider error: {e}")
@@ -565,14 +592,26 @@ async def submit_quiz(req: QuizSubmitRequest, db=Depends(get_db)):
     return {"id": result_id, "ok": True, "score": req.score, "total": req.total}
 
 
+@app.get("/books/{book_id}/chapters/{chapter_id}/quiz-results", tags=["ai"])
+async def get_chapter_quiz_results(book_id: int, chapter_id: int, db=Depends(get_db)):
+    """Return historical quiz attempts and scores for a chapter."""
+    chapter_row_id = await database.resolve_chapter_id(db, book_id, chapter_id)
+    return await database.list_quiz_results(db, book_id, chapter_row_id or chapter_id)
+
+
+
 # ─── Slang Scanner ────────────────────────────────────────────────────────────
 
 @app.post("/slang/scan", response_model=SlangResponse, tags=["ai"])
 async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
-    """Scan a chapter for slang, idioms, and culturally-loaded phrases (cached in SQLite)."""
+    """Scan a chapter for slang, idioms, and culturally-loaded phrases (cached in SQLite).
+
+    Note: req.chapter_id is the chapter *number* (position), which is what
+    get_chapter_text() expects. This is consistent with the quiz endpoint.
+    """
     cache_key = f"slang_ch_{req.book_id}_{req.chapter_id}"
     cached = await database.get_ai_cache(db, cache_key)
-    if isinstance(cached, dict) and "phrases" in cached and len(cached["phrases"]) > 0:
+    if isinstance(cached, dict) and "phrases" in cached:
         return cached
 
     chapter = await database.get_chapter_text(db, req.book_id, req.chapter_id)
@@ -580,9 +619,11 @@ async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Chapter not found")
 
     provider = get_provider()
+    # Scan comprehensive chapter excerpt (up to 14k chars)
+    chapter_excerpt = chapter['text_content'][:14000]
     prompt = (
-        "You are a literary and cultural language expert. Scan this chapter excerpt for obscure slang, idioms, colloquialisms, and figures of speech.\n"
-        f"Chapter text:\n{chapter['text_content'][:4000]}\n\n"
+        "You are a literary and cultural language expert. Scan this chapter text for obscure slang, idioms, colloquialisms, and culturally loaded figures of speech.\n\n"
+        f"Chapter text excerpt:\n{chapter_excerpt}\n\n"
         "Return strictly JSON with this exact structure:\n"
         '{"phrases": ['
         '{"phrase": "...", "literal_meaning": "...", "actual_meaning": "...", "examples": ["Example 1", "Example 2"]}'
@@ -593,10 +634,13 @@ async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
         if isinstance(result, dict) and "phrases" in result:
             await database.set_ai_cache(db, cache_key, "slang", result)
             return result
-        return {"phrases": []}
+        empty_res = {"phrases": []}
+        await database.set_ai_cache(db, cache_key, "slang", empty_res)
+        return empty_res
     except Exception as e:
         log.error("Slang scan error: %s", e)
         raise HTTPException(status_code=502, detail=f"AI Provider error: {e}")
+
 
 
 # ─── Gallery / Character Wiki ──────────────────────────────────────────────────
@@ -608,7 +652,7 @@ async def list_gallery(book_id: int, db=Depends(get_db)):
 
 
 @app.post("/gallery/generate-bio", tags=["gallery"])
-async def generate_bio(req: GalleryBioRequest):
+async def generate_bio(req: GalleryBioRequest, db=Depends(get_db)):
     """Generate a concise AI character background bio from context text."""
     bio = await image_service.generate_entity_bio(req.entity_name, req.context_text)
     return {"entity_name": req.entity_name, "bio": bio}
@@ -663,12 +707,19 @@ async def chat(req: ChatRequest, db=Depends(get_db)):
         context_blocks = [f"[{i+1}] {c['text']}" for i, c in enumerate(retrieved_chunks)]
         context_str = "\n\nRELEVANT BOOK PASSAGES (RAG RETRIEVED):\n" + "\n\n".join(context_blocks)
 
+    chapter_anchor = ""
+    if chapter and chapter.get("text_content"):
+        # Anchor with active chapter excerpt
+        chapter_anchor = f"\n\nCURRENT CHAPTER ({chapter_title}) OPENING CONTEXT:\n{chapter['text_content'][:2500]}"
+
     system_prompt = (
         f'You are PageMind, a warm, intelligent reading companion for the book "{book["title"]}" by {book.get("author", "Unknown")}.\n'
         f'The user is currently reading Chapter {chapter_num}: "{chapter_title}".\n'
+        f'{chapter_anchor}'
         f'{context_str}\n\n'
         "Instructions:\n"
         "- Answer the user's question accurately using the relevant book passages and your literary knowledge.\n"
+        "- Format your answer cleanly with markdown (bold key names, use bullet points for lists, clear paragraphs).\n"
         "- Be warm, engaging, and concise (2-4 paragraphs maximum).\n"
         "- If referencing book details, explain them naturally.\n"
         "- Do not spoil major unread plot points unless explicitly asked."
@@ -702,9 +753,38 @@ async def get_chat_history(book_id: int, session_id: str, db=Depends(get_db)):
     return await database.get_chat_history(db, book_id, session_id)
 
 
+@app.delete("/books/{book_id}/chat/{session_id}", tags=["ai"])
+async def delete_chat_session(book_id: int, session_id: str, db=Depends(get_db)):
+    """Clear and delete chat history for a session."""
+    deleted = await database.delete_chat_history(db, book_id, session_id)
+    return {"ok": True, "deleted": deleted}
+
+
+
+# ─── AI Settings ─────────────────────────────────────────────────────────────
+
+@app.get("/settings/ai", response_model=AISettingsResponse, tags=["settings"])
+async def get_ai_settings():
+    """Retrieve active AI provider configuration."""
+    return get_provider_info()
+
+
+@app.post("/settings/ai", response_model=AISettingsResponse, tags=["settings"])
+async def update_ai_settings(req: AISettingsRequest):
+    """Switch or update active AI provider configuration."""
+    cfg = req.model_dump(exclude_none=True)
+    try:
+        set_provider(cfg)
+        return get_provider_info()
+    except Exception as e:
+        log.error("Failed to update AI provider: %s", e)
+        raise HTTPException(status_code=400, detail=f"Invalid AI configuration: {e}")
+
+
 # ─── Health ───────────────────────────────────────────────────────────────────
 
 @app.get("/health", tags=["system"])
 async def health():
     """Quick health check."""
     return {"status": "ok", "service": "pagemind-api"}
+

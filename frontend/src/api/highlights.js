@@ -17,3 +17,9 @@ export async function listHighlights(bookId, chapterNum) {
   const { data } = await apiClient.get(`/books/${bookId}/highlights`, { params })
   return data
 }
+
+export async function deleteHighlight(bookId, highlightId) {
+  const { data } = await apiClient.delete(`/books/${bookId}/highlights/${highlightId}`)
+  return data
+}
+

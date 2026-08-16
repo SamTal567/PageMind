@@ -40,6 +40,16 @@ export async function updateWordFsrs(wordId, fsrsData) {
 }
 
 /**
+ * Delete a word card by ID.
+ * @param {number|string} wordId
+ */
+export async function deleteWordCard(wordId) {
+  const { data } = await client.delete(`/words/${wordId}`)
+  return data
+}
+
+
+/**
  * Generate a chapter quiz using AI.
  * @param {number|string} bookId
  * @param {number|string} chapterId

@@ -47,8 +47,13 @@ export default function RSVP() {
       aria-label="RSVP reader"
     >
       <div className={styles.card}>
-        {/* Word display with ORP guide line */}
-        <div className={styles.wordWrap}>
+        {/* Word display with ORP guide line — Click/tap anywhere on card to toggle play/pause */}
+        <div
+          className={styles.wordWrap}
+          onClick={isPlaying ? pause : play}
+          title={isPlaying ? "Click to Pause" : "Click to Play"}
+          style={{ cursor: 'pointer', userSelect: 'none' }}
+        >
           <div className={styles.orpGuide} aria-hidden="true" />
           <div className={styles.wordDisplay} aria-live="polite" aria-atomic="true">
             <div className={styles.leftCol}>

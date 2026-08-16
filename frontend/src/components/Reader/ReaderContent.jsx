@@ -61,23 +61,32 @@ export default function ReaderContent({
         virtualizer.scrollToIndex(parseInt(saved, 10), { align: 'start' })
       }, 50)
     }
-  }, [bookId, currentChapter, chapterLoading, chapterText]) // Run once per chapter load
+  }, [bookId, currentChapter, chapterLoading, chapterText])
 
-  // 2. Save index on scroll
+  // 2. Save scroll position debounced on scroll event
   useEffect(() => {
-    if (chapterLoading || !chapterText || !virtualizer) return
-    const items = virtualizer.getVirtualItems()
-    if (items.length > 0) {
-      const topIndex = items[0].index
-      const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
-      
-      const timeoutId = setTimeout(() => {
-        localStorage.setItem(scrollKey, topIndex.toString())
-      }, 500)
-      
-      return () => clearTimeout(timeoutId)
+    const el = containerRef.current
+    if (!el || chapterLoading || !chapterText) return
+
+    let timeoutId = null
+    const handleScroll = () => {
+      clearTimeout(timeoutId)
+      timeoutId = setTimeout(() => {
+        const items = virtualizer.getVirtualItems()
+        if (items.length > 0) {
+          const topIndex = items[0].index
+          const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
+          localStorage.setItem(scrollKey, topIndex.toString())
+        }
+      }, 300)
     }
-  }, [virtualizer.getVirtualItems(), bookId, currentChapter, chapterLoading, chapterText])
+
+    el.addEventListener('scroll', handleScroll, { passive: true })
+    return () => {
+      clearTimeout(timeoutId)
+      el.removeEventListener('scroll', handleScroll)
+    }
+  }, [containerRef, bookId, currentChapter, chapterLoading, chapterText, virtualizer])
 
   // Chapter navigation
   const handlePrevChapter = () => {
@@ -111,8 +120,6 @@ export default function ReaderContent({
       </div>
     )
   }
-
-
 
   return (
     <div ref={containerRef} className={styles.scroll}>
@@ -157,6 +164,7 @@ export default function ReaderContent({
                       imageUrl={vis.image_url}
                       prompt={vis.prompt}
                       isAuto={vis.is_auto}
+                      onLoad={() => virtualizer.measure()}
                     />
                   )}
 

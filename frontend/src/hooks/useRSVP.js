@@ -11,25 +11,53 @@ export function useRSVP() {
 
   const { wpm, isPlaying, currentWordIndex, words } = store
 
-  const intervalMs = Math.round(60000 / wpm)
+  // Calculate dynamic display duration for a word based on punctuation and length
+  const getWordDelay = useCallback((word, baseWpm) => {
+    if (!word) return Math.round(60000 / baseWpm)
+    const baseMs = 60000 / baseWpm
+    const trimmed = word.trim()
+    const lastChar = trimmed.slice(-1)
 
-  // Auto-advance words when playing
+    if (['.', '!', '?'].includes(lastChar)) {
+      return Math.round(baseMs * 1.75) // End of sentence pause
+    }
+    if ([',', ';', ':', '—', '-'].includes(lastChar)) {
+      return Math.round(baseMs * 1.35) // Clause pause
+    }
+    if (trimmed.length > 10) {
+      return Math.round(baseMs * 1.2) // Longer word processing
+    }
+    return Math.round(baseMs)
+  }, [])
+
+  // Auto-advance words when playing with dynamic punctuation-aware pacing
   useEffect(() => {
     if (!isPlaying) {
-      clearInterval(intervalRef.current)
+      clearTimeout(intervalRef.current)
       return
     }
-    intervalRef.current = setInterval(() => {
-      const { currentWordIndex: idx, words: ws, pause } = useRsvpStore.getState()
+
+    const scheduleNext = () => {
+      const { currentWordIndex: idx, words: ws, pause, wpm: currentWpm } = useRsvpStore.getState()
       if (idx >= ws.length - 1) {
         pause()
         return
       }
-      useRsvpStore.getState().stepForward()
-    }, intervalMs)
 
-    return () => clearInterval(intervalRef.current)
-  }, [isPlaying, intervalMs])
+      const activeWord = ws[idx] ?? ''
+      const delay = getWordDelay(activeWord, currentWpm)
+
+      intervalRef.current = setTimeout(() => {
+        useRsvpStore.getState().stepForward()
+        scheduleNext()
+      }, delay)
+    }
+
+    scheduleNext()
+
+    return () => clearTimeout(intervalRef.current)
+  }, [isPlaying, wpm, getWordDelay])
+
 
   /**
    * Split a word into [before, orp, after] for ORP rendering.

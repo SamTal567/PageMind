@@ -115,7 +115,8 @@ async def init_db() -> None:
                 entity_type      TEXT NOT NULL DEFAULT 'character',
                 image_path       TEXT NOT NULL,
                 appearances_json TEXT NOT NULL DEFAULT '[]',
-                bio              TEXT
+                bio              TEXT,
+                created_at       TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
             CREATE TABLE IF NOT EXISTS quiz_results (
@@ -167,10 +168,11 @@ async def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS ai_cache (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                cache_key    TEXT NOT NULL UNIQUE,
-                feature_type TEXT NOT NULL,
-                created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                cache_key     TEXT NOT NULL UNIQUE,
+                feature_type  TEXT NOT NULL,
+                response_json TEXT NOT NULL DEFAULT '{}',
+                created_at    TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
             CREATE INDEX IF NOT EXISTS idx_paragraphs_hash ON paragraphs(book_id, para_hash);
@@ -189,6 +191,21 @@ async def init_db() -> None:
             );
         """)
         await db.commit()
+
+        # ── Safe migrations for existing databases ──────────────────────────
+        # Add response_json column to ai_cache if it was created without it
+        try:
+            await db.execute("ALTER TABLE ai_cache ADD COLUMN response_json TEXT NOT NULL DEFAULT '{}'")
+            await db.commit()
+        except Exception:
+            pass  # Column already exists
+
+        # Add created_at column to gallery if it was created without it
+        try:
+            await db.execute("ALTER TABLE gallery ADD COLUMN created_at TEXT NOT NULL DEFAULT (datetime('now'))")
+            await db.commit()
+        except Exception:
+            pass  # Column already exists
 
 
 # ─── Books ────────────────────────────────────────────────────────────────────
@@ -264,6 +281,12 @@ async def delete_book(db: aiosqlite.Connection, book_id: int) -> None:
                 shutil.rmtree(images_dir)
             except OSError:
                 pass
+
+    # Delete from virtual tables (which don't support foreign key cascades)
+    try:
+        await db.execute("DELETE FROM docs_vec WHERE book_id=?", (book_id,))
+    except Exception:
+        pass
 
     # Delete from database (cascades to other tables)
     await db.execute("DELETE FROM books WHERE id=?", (book_id,))
@@ -435,6 +458,17 @@ async def list_highlights(db: aiosqlite.Connection, book_id: int,
     return [dict(r) for r in rows]
 
 
+async def delete_highlight(db: aiosqlite.Connection, book_id: int, highlight_id: int) -> bool:
+    """Delete a highlight by ID."""
+    cur = await db.execute(
+        "DELETE FROM highlights WHERE id=? AND book_id=?",
+        (highlight_id, book_id),
+    )
+    await db.commit()
+    return cur.rowcount > 0
+
+
+
 # ─── Word Deck ────────────────────────────────────────────────────────────────
 
 async def insert_word_card(db: aiosqlite.Connection, book_id: int, chapter_id: int,
@@ -513,6 +547,14 @@ async def update_word_fsrs(db: aiosqlite.Connection, word_id: int, fsrs_data: di
         ),
     )
     await db.commit()
+
+
+async def delete_word_card(db: aiosqlite.Connection, word_id: int) -> bool:
+    """Delete a word card by ID."""
+    cur = await db.execute("DELETE FROM word_deck WHERE id=?", (word_id,))
+    await db.commit()
+    return cur.rowcount > 0
+
 
 
 # ─── Bookmarks ───────────────────────────────────────────────────────────────
@@ -693,9 +735,21 @@ async def list_gallery_entities(db: aiosqlite.Connection, book_id: int) -> List[
 
 
 async def delete_gallery_entity(db: aiosqlite.Connection, entity_id: int) -> bool:
-    cur = await db.execute("DELETE FROM gallery WHERE id=?", (entity_id,))
+    cur = await db.execute("SELECT image_path FROM gallery WHERE id=?", (entity_id,))
+    row = await cur.fetchone()
+    if row and row["image_path"]:
+        img_path = row["image_path"]
+        # If it's a local filesystem path, remove the file
+        if os.path.exists(img_path):
+            try:
+                os.remove(img_path)
+            except OSError:
+                pass
+
+    del_cur = await db.execute("DELETE FROM gallery WHERE id=?", (entity_id,))
     await db.commit()
-    return cur.rowcount > 0
+    return del_cur.rowcount > 0
+
 
 
 # ─── Chat History ─────────────────────────────────────────────────────────────
@@ -722,6 +776,17 @@ async def get_chat_history(db: aiosqlite.Connection, book_id: int,
     return list(reversed([dict(r) for r in rows]))
 
 
+async def delete_chat_history(db: aiosqlite.Connection, book_id: int, session_id: str) -> bool:
+    """Delete all messages for a specific chat session."""
+    cur = await db.execute(
+        "DELETE FROM chat_history WHERE book_id=? AND session_id=?",
+        (book_id, session_id),
+    )
+    await db.commit()
+    return cur.rowcount > 0
+
+
+
 # ─── Quiz Results ─────────────────────────────────────────────────────────────
 
 async def insert_quiz_result(db: aiosqlite.Connection, book_id: int, chapter_id: int,
@@ -732,3 +797,30 @@ async def insert_quiz_result(db: aiosqlite.Connection, book_id: int, chapter_id:
     )
     await db.commit()
     return cur.lastrowid
+
+
+async def list_quiz_results(db: aiosqlite.Connection, book_id: int, chapter_id: Optional[int] = None) -> List[dict]:
+    """Return historical quiz attempts and scores for a chapter or whole book."""
+    if chapter_id is not None:
+        cur = await db.execute(
+            """SELECT * FROM quiz_results 
+               WHERE book_id=? AND chapter_id=? 
+               ORDER BY taken_at DESC""",
+            (book_id, chapter_id),
+        )
+    else:
+        cur = await db.execute(
+            "SELECT * FROM quiz_results WHERE book_id=? ORDER BY taken_at DESC",
+            (book_id,),
+        )
+    rows = await cur.fetchall()
+    results = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["answers"] = json.loads(d.get("answers_json", "[]"))
+        except Exception:
+            d["answers"] = []
+        results.append(d)
+    return results
+

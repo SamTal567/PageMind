@@ -65,11 +65,12 @@ def resolve_topic_artwork_url(prompt_or_text: str, mode: str = "scene") -> str:
 
 async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mode: str = "scene") -> str:
     """
-    Multi-Engine Hybrid Image Generation Engine:
-    1. Active AI Provider (e.g., OpenAI DALL-E / Gemini Imagen) if key & quota available.
-    2. Fast Pollinations Engine (10s timeout, non-blocking failover).
-    3. Topic-Aware Curated Atmospheric Scene Matcher (guaranteed topic accuracy).
-    4. Stylized SVG Canvas Fallback (100% fail-safe guarantee).
+    Multi-Engine Hybrid Image Generation Pipeline:
+    1. Active AI Provider (OpenAI DALL-E / Gemini Imagen) — if API key is available.
+    2. HuggingFace FLUX.1-schnell (free, real FLUX quality) — if HF_TOKEN is set.
+    3. Pollinations FLUX Engine (public, no key needed) — deterministic seed fallback.
+    4. Topic-Aware Curated Atmospheric Scene Matcher — guaranteed topic accuracy.
+    5. Stylized SVG Canvas Fallback — 100% fail-safe guarantee.
     Returns web path e.g. "/storage/images/visual_abc123.jpg".
     """
     os.makedirs(STORAGE_IMAGES_DIR, exist_ok=True)
@@ -89,29 +90,88 @@ async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mod
     except Exception as e:
         log.info("Engine 1 (Provider Native) bypassed/failed: %s", e)
 
-    # ──── Engine 2: Fast Pollinations Engine (Prompt Simplified) ────
+    # ──── Engine 2: HuggingFace FLUX.1-schnell (best free quality — works on WiFi/VPN) ──
+    # Activated automatically when HF_TOKEN is set AND the domain is reachable.
+    # Falls through silently on carrier-blocked networks (mobile hotspot etc.)
+    hf_token = os.environ.get("HF_TOKEN", "").strip()
+    if hf_token:
+        try:
+            log.info("Attempting Engine 2 (HuggingFace FLUX.1-schnell)...")
+            hf_url = "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell"
+            async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+                resp = await client.post(
+                    hf_url,
+                    headers={
+                        "Authorization": f"Bearer {hf_token}",
+                        "Content-Type": "application/json",
+                    },
+                    json={"inputs": clean_prompt},
+                )
+                if resp.status_code == 200 and len(resp.content) > 1000:
+                    with open(filepath, "wb") as f:
+                        f.write(resp.content)
+                    log.info("Engine 2 (HuggingFace FLUX) succeeded.")
+                    return f"/storage/images/{filename}"
+                else:
+                    log.warning("Engine 2 HuggingFace returned status %s: %s",
+                                resp.status_code, resp.text[:200])
+        except Exception as err:
+            log.warning("Engine 2 HuggingFace unavailable (carrier block or timeout): %s", err)
+
+    # ──── Engine 3: fal.ai FLUX.1-schnell (same model, billing activation needed) ────
+    # Works when FAL_KEY is set and fal.ai account is activated.
+    fal_key = os.environ.get("FAL_KEY", "").strip()
+    if fal_key:
+        try:
+            log.info("Attempting Engine 3 (fal.ai FLUX.1-schnell)...")
+            async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+                resp = await client.post(
+                    "https://fal.run/fal-ai/flux/schnell",
+                    headers={"Authorization": f"Key {fal_key}", "Content-Type": "application/json"},
+                    json={"prompt": clean_prompt, "image_size": "square_hd", "num_images": 1},
+                )
+                if resp.status_code == 200:
+                    img_url = (resp.json().get("images") or [{}])[0].get("url", "")
+                    if img_url:
+                        img_resp = await client.get(img_url)
+                        if img_resp.status_code == 200 and len(img_resp.content) > 1000:
+                            with open(filepath, "wb") as f:
+                                f.write(img_resp.content)
+                            log.info("Engine 3 (fal.ai FLUX) succeeded.")
+                            return f"/storage/images/{filename}"
+                else:
+                    log.warning("Engine 3 fal.ai returned status %s: %s", resp.status_code, resp.text[:200])
+        except Exception as err:
+            log.warning("Engine 3 fal.ai failed: %s", err)
+
+    # ──── Engine 4: Pollinations FLUX (free, no key, always reachable) ──────────────
+    # Deterministic seed ensures same passage → same image (cache-friendly).
+    # 20s timeout gives FLUX model enough time to warm up on first request.
     short_words = [w for w in clean_prompt.split() if len(w) > 3 and w.isalpha()]
     short_prompt = " ".join(short_words[:10]) or clean_prompt[:150]
     encoded_prompt = urllib.parse.quote(short_prompt)
+    det_seed = abs(hash(short_prompt)) % 9999
     pollinations_urls = [
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true",
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?seed={uuid.uuid4().int % 10000}&nologo=true",
+        f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&width=1024&height=1024&seed={det_seed}&nologo=true",
+        f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&width=1024&height=1024&nologo=true",
+        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true",  # model-agnostic fallback
     ]
 
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         for url in pollinations_urls:
             try:
                 resp = await client.get(url)
                 if resp.status_code == 200 and len(resp.content) > 1000:
                     with open(filepath, "wb") as f:
                         f.write(resp.content)
-                    log.info("Engine 2 (Pollinations) succeeded.")
+                    log.info("Engine 4 (Pollinations FLUX) succeeded.")
                     return f"/storage/images/{filename}"
             except Exception as err:
-                log.warning("Engine 2 Pollinations attempt failed: %s", err)
+                log.warning("Engine 4 Pollinations attempt failed: %s", err)
 
-    # ──── Engine 3: Topic-Aware Curated Atmospheric Scene Matcher ────
-    log.info("Attempting Engine 3 (Topic-Aware Scene Matcher)...")
+
+    # ──── Engine 4: Topic-Aware Curated Atmospheric Scene Matcher ────────────────────
+    log.info("Attempting Engine 4 (Topic-Aware Scene Matcher)...")
     try:
         topic_url = resolve_topic_artwork_url(clean_prompt, mode=mode)
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
@@ -119,13 +179,13 @@ async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mod
             if resp.status_code == 200 and len(resp.content) > 1000:
                 with open(filepath, "wb") as f:
                     f.write(resp.content)
-                log.info("Engine 3 (Topic-Aware Matcher) succeeded for topic.")
+                log.info("Engine 4 (Topic-Aware Matcher) succeeded for topic.")
                 return f"/storage/images/{filename}"
     except Exception as e:
-        log.error("Engine 3 Topic-Aware fallback failed: %s", e)
+        log.error("Engine 4 Topic-Aware fallback failed: %s", e)
 
-    # ──── Engine 4: Fail-Safe SVG Canvas Fallback ────
-    log.info("Engine 4 (SVG Canvas Fallback) generating fail-safe artwork...")
+    # ──── Engine 5: Fail-Safe SVG Canvas Fallback ─────────────────────────────────────
+    log.info("Engine 5 (SVG Canvas Fallback) generating fail-safe artwork...")
     svg_content = f'''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
         <defs>
             <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -217,34 +277,6 @@ def _extract_character_entity_name(text: str) -> str:
     return filtered[0]
 
 
-async def visualize_passage(db: aiosqlite.Connection, book_id: int,
-                            selected_text: str, para_hash: str,
-                            mode: str = "scene") -> Dict[str, Any]:
-    """
-    Generate or fetch cached visualization for a paragraph passage.
-    """
-    # Check cache in images table
-    cached = await database.get_image_by_hash_mode(db, book_id, para_hash, mode)
-    if cached:
-        return {
-            "id": cached["id"],
-            "book_id": cached["book_id"],
-            "para_hash": cached["para_hash"],
-            "mode": cached["mode"],
-            "prompt": cached["prompt"],
-            "image_url": cached["file_path"],
-            "cached": True,
-        }
-
-    # Step 1: Synthesize context-aware FLUX prompt
-    art_prompt = await create_scene_prompt(db, book_id, selected_text, para_hash, mode)
-
-    # Step 2: Render image using FLUX
-    image_url = await generate_flux_image(art_prompt, filename_prefix=f"b{book_id}_{para_hash}")
-
-    # Step 3: Store record in SQLite images table
-    img_id = await database.insert_image(db, book_id, para_hash, mode, art_prompt, image_url)
-
 async def generate_entity_bio(entity_name: str, context_text: str) -> str:
     """Synthesize a concise 2-sentence character bio summary from context text."""
     provider = get_provider()
@@ -261,7 +293,37 @@ async def generate_entity_bio(entity_name: str, context_text: str) -> str:
         return context_text[:200]
 
 
-    # Step 4: If character mode, upsert into Gallery for Character Wiki
+async def visualize_passage(db: aiosqlite.Connection, book_id: int,
+                            selected_text: str, para_hash: str,
+                            mode: str = "scene") -> Dict[str, Any]:
+    """
+    Generate or fetch cached visualization for a paragraph passage.
+    Uses _image_gen_lock to prevent duplicate concurrent generation for the same passage.
+    """
+    # Check cache in images table
+    cached = await database.get_image_by_hash_mode(db, book_id, para_hash, mode)
+    if cached:
+        return {
+            "id": cached["id"],
+            "book_id": cached["book_id"],
+            "para_hash": cached["para_hash"],
+            "mode": cached["mode"],
+            "prompt": cached["prompt"],
+            "image_url": cached["file_path"],
+            "cached": True,
+        }
+
+    # Step 1: Synthesize context-aware art prompt via LLM "Art Director"
+    art_prompt = await create_scene_prompt(db, book_id, selected_text, para_hash, mode)
+
+    # Step 2: Render image using multi-engine pipeline (lock prevents duplicate generation)
+    async with _image_gen_lock:
+        image_url = await generate_flux_image(art_prompt, filename_prefix=f"b{book_id}_{para_hash}", mode=mode)
+
+    # Step 3: Store record in SQLite images table
+    img_id = await database.insert_image(db, book_id, para_hash, mode, art_prompt, image_url)
+
+    # Step 4: If character mode, upsert portrait into Gallery for Character Wiki
     if mode == "character":
         try:
             entity_name = _extract_character_entity_name(selected_text)

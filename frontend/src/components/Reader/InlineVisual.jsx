@@ -7,7 +7,7 @@ import styles from './InlineVisual.module.css'
  * Inline visualization image that appears between paragraphs.
  * Shows a loading shimmer, then fades in. Clicking opens the full-screen Lightbox.
  */
-export default function InlineVisual({ imageUrl, prompt, isAuto = false }) {
+export default function InlineVisual({ imageUrl, prompt, isAuto = false, onLoad: onImageLoad }) {
   const [loaded, setLoaded] = useState(false)
   const [errored, setErrored] = useState(false)
   const openModal = useUiStore((s) => s.openModal)
@@ -25,14 +25,17 @@ export default function InlineVisual({ imageUrl, prompt, isAuto = false }) {
       {!loaded && (
         <div className={styles.shimmer} aria-hidden="true">
           <div className={styles.shimmerBar} />
-          <span className={styles.loadingText}>Loading FLUX Scene...</span>
+          <span className={styles.loadingText}>Loading Scene Visual...</span>
         </div>
       )}
       <img
         src={src}
-        alt={prompt || 'FLUX Scene visualization'}
+        alt={prompt || 'Scene visualization'}
         className={`${styles.image} ${loaded ? styles.imageLoaded : ''}`}
-        onLoad={() => setLoaded(true)}
+        onLoad={() => {
+          setLoaded(true)
+          if (onImageLoad) onImageLoad()
+        }}
         onError={() => setErrored(true)}
         loading="lazy"
       />

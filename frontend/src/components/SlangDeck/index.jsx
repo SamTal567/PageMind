@@ -26,16 +26,40 @@ export default function SlangDeck({ bookId, chapterId, onClose }) {
       .finally(() => setIsLoading(false))
   }, [bookId, chapterId])
 
-  // Keyboard navigation
+  // Keyboard navigation — use functional updater to avoid stale closure on currentIndex
   useEffect(() => {
     function handleKeyDown(e) {
       if (e.key === 'Escape') onClose()
-      if (e.key === 'ArrowRight' || e.key === 'Space') handleNext()
-      if (e.key === 'ArrowLeft') handlePrev()
+      if (e.key === 'ArrowRight' || e.key === 'Space')
+        setCurrentIndex((i) => Math.min(i + 1, phrases.length - 1))
+      if (e.key === 'ArrowLeft')
+        setCurrentIndex((i) => Math.max(i - 1, 0))
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [currentIndex, phrases.length])
+  }, [onClose, phrases.length])
+
+  // Touch swipe support for mobile devices
+  const [touchStart, setTouchStart] = useState(null)
+  const [touchEnd, setTouchEnd] = useState(null)
+
+  function handleTouchStart(e) {
+    setTouchEnd(null)
+    setTouchStart(e.targetTouches[0].clientX)
+  }
+
+  function handleTouchMove(e) {
+    setTouchEnd(e.targetTouches[0].clientX)
+  }
+
+  function handleTouchEnd() {
+    if (!touchStart || !touchEnd) return
+    const distance = touchStart - touchEnd
+    const isLeftSwipe = distance > 50
+    const isRightSwipe = distance < -50
+    if (isLeftSwipe) handleNext()
+    if (isRightSwipe) handlePrev()
+  }
 
   function handleNext() {
     if (currentIndex < phrases.length - 1) {
@@ -54,7 +78,14 @@ export default function SlangDeck({ bookId, chapterId, onClose }) {
   return (
     <>
       <div className={styles.backdrop} onClick={onClose} />
-      <div className={styles.modal} role="dialog" aria-label="Slang and Idioms Deck">
+      <div
+        className={styles.modal}
+        role="dialog"
+        aria-label="Slang and Idioms Deck"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+      >
         {/* Top Instagram-Story Segmented Progress Bars */}
         <div className={styles.progressContainer}>
           {phrases.map((_, idx) => (
@@ -97,7 +128,7 @@ export default function SlangDeck({ bookId, chapterId, onClose }) {
           </div>
         ) : (
           <>
-            <div className={styles.cardBody}>
+            <div className={styles.cardBody} aria-live="polite" aria-atomic="true">
               <div>
                 <span className={styles.phraseBadge}>Literary & Cultural Expression</span>
                 <h2 className={styles.phraseText}>"{current.phrase}"</h2>

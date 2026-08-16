@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { getBookGallery, deleteGalleryEntity } from '../../api/gallery'
+import { useUiStore } from '../../store'
 import { resolveImageUrl } from '../../utils/imageUrl'
 import styles from './Gallery.module.css'
 
@@ -7,7 +8,9 @@ export default function Gallery({ bookId, onClose }) {
   const [entities, setEntities] = useState([])
   const [isLoading, setIsLoading] = useState(true)
   const [selectedEntity, setSelectedEntity] = useState(null)
+  const [categoryFilter, setCategoryFilter] = useState('all') // 'all' | 'character' | 'world' | 'location'
   const [error, setError] = useState(null)
+  const addToast = useUiStore((s) => s.addToast)
 
   useEffect(() => {
     if (!bookId) return
@@ -28,10 +31,15 @@ export default function Gallery({ bookId, onClose }) {
       await deleteGalleryEntity(entityId)
       setEntities((prev) => prev.filter((e) => e.id !== entityId))
       setSelectedEntity(null)
+      addToast('Character card removed', 'success')
     } catch (err) {
-      alert(`Failed to delete card: ${err.message}`)
+      addToast(`Failed to delete card: ${err.message}`, 'error')
     }
   }
+
+  const filteredEntities = categoryFilter === 'all'
+    ? entities
+    : entities.filter((e) => (e.entity_type || 'character').toLowerCase() === categoryFilter.toLowerCase())
 
   return (
     <>
@@ -48,6 +56,30 @@ export default function Gallery({ bookId, onClose }) {
           </div>
           <button className={styles.closeBtn} onClick={onClose} aria-label="Close wiki">✕</button>
         </header>
+
+        {/* Filter Pills */}
+        {!isLoading && entities.length > 0 && (
+          <div style={{ display: 'flex', gap: '0.5rem', padding: '0.5rem 1.5rem', borderBottom: '1px solid var(--pm-color-border, rgba(255,255,255,0.08))' }}>
+            {['all', 'character', 'location', 'world'].map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setCategoryFilter(cat)}
+                style={{
+                  background: categoryFilter === cat ? 'var(--pm-color-accent, #6366f1)' : 'transparent',
+                  color: categoryFilter === cat ? '#fff' : 'var(--pm-color-text-secondary, #94a3b8)',
+                  border: '1px solid var(--pm-color-border, rgba(255,255,255,0.1))',
+                  borderRadius: '999px',
+                  padding: '0.2rem 0.75rem',
+                  fontSize: '0.8rem',
+                  textTransform: 'capitalize',
+                  cursor: 'pointer',
+                }}
+              >
+                {cat === 'all' ? `All (${entities.length})` : `${cat}s`}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Body */}
         <div className={styles.body}>
@@ -67,9 +99,13 @@ export default function Gallery({ bookId, onClose }) {
                 Highlight a passage in the reader, click <b>"Visualize"</b> ➔ <b>"Character"</b> to auto-generate a portrait and AI bio summary card here.
               </p>
             </div>
+          ) : filteredEntities.length === 0 ? (
+            <div className={styles.empty}>
+              <p>No cards matching "{categoryFilter}".</p>
+            </div>
           ) : (
             <div className={styles.grid}>
-              {entities.map((item) => (
+              {filteredEntities.map((item) => (
                 <div
                   key={item.id}
                   className={styles.card}
@@ -80,6 +116,10 @@ export default function Gallery({ bookId, onClose }) {
                       src={resolveImageUrl(item.image_url)}
                       alt={item.entity_name}
                       className={styles.portrait}
+                      onError={(e) => {
+                        e.target.onerror = null
+                        e.target.src = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect fill="%231e293b" width="200" height="200"/><text fill="%2394a3b8" font-family="sans-serif" font-size="48" dy="16" font-weight="bold" x="50%" y="50%" text-anchor="middle">🎨</text></svg>'
+                      }}
                     />
                     <span className={styles.badge}>{item.entity_type || 'Character'}</span>
                   </div>

@@ -35,3 +35,14 @@ export async function submitQuiz({ bookId, chapterId, score, total, answers }) {
   })
   return data
 }
+
+/**
+ * Get historical quiz attempts and scores for a chapter.
+ * @param {number|string} bookId
+ * @param {number|string} chapterId
+ */
+export async function getQuizResults(bookId, chapterId) {
+  const { data } = await client.get(`/books/${bookId}/chapters/${chapterId}/quiz-results`)
+  return data
+}
+

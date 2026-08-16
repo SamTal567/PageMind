@@ -263,3 +263,24 @@ class BookMetadataResponse(BaseModel):
     description: Optional[str] = None
     published_date: Optional[str] = None
     categories: List[str] = []
+
+
+# ─── AI Settings ─────────────────────────────────────────────────────────────
+
+class AISettingsRequest(BaseModel):
+    provider: str = Field(..., pattern="^(gemini|openai|openrouter|ollama|custom)$")
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    text_model: Optional[str] = None
+    image_model: Optional[str] = None
+    embedding_model: Optional[str] = None
+
+
+class AISettingsResponse(BaseModel):
+    provider: str
+    text_model: str
+    image_model: str
+    embedding_model: str
+    has_api_key: bool
+    base_url: Optional[str] = None
+

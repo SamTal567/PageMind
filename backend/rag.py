@@ -13,19 +13,29 @@ log = logging.getLogger(__name__)
 def _normalize_embedding_dim(vec: List[float], target_dim: int = 1536) -> List[float]:
     """
     Ensure vector matches required target dimension (1536 for sqlite-vec docs_vec schema).
-    Zero-pads shorter vectors (e.g. 768-dim Gemini embeddings) or truncates longer ones.
+    Applies L2-norm scaling so distances remain geometrically consistent when zero-padding.
     """
-    if len(vec) == target_dim:
-        return vec
-    elif len(vec) < target_dim:
-        return vec + [0.0] * (target_dim - len(vec))
+    if not vec:
+        return [0.0] * target_dim
+
+    # L2 normalize first
+    norm = sum(x * x for x in vec) ** 0.5
+    if norm > 0:
+        scaled = [x / norm for x in vec]
     else:
-        return vec[:target_dim]
+        scaled = list(vec)
+
+    if len(scaled) == target_dim:
+        return scaled
+    elif len(scaled) < target_dim:
+        return scaled + [0.0] * (target_dim - len(scaled))
+    else:
+        return scaled[:target_dim]
 
 
-async def index_book_paragraphs(db: aiosqlite.Connection, book_id: int, batch_size: int = 15) -> int:
+async def index_book_paragraphs(db: aiosqlite.Connection, book_id: int, batch_size: int = 8) -> int:
     """
-    Generate embeddings for all unindexed paragraphs of a book in concurrent batches,
+    Generate embeddings for all unindexed paragraphs of a book in paced concurrent batches,
     normalizing vector dimensions and storing in docs_vec virtual table.
     """
     cur = await db.execute(
@@ -42,20 +52,24 @@ async def index_book_paragraphs(db: aiosqlite.Connection, book_id: int, batch_si
     provider = get_provider()
     indexed_count = 0
 
-    # Process in concurrent batches to avoid sequential HTTP bottleneck
+    # Process in paced batches of 8 to avoid rate limits (HTTP 429)
     for i in range(0, len(rows), batch_size):
         batch = rows[i:i + batch_size]
         
         async def _embed_one(row):
             para_hash = row["para_hash"]
             text = row["text"][:1000]
-            try:
-                raw_vec = await provider.generate_embedding(text)
-                norm_vec = _normalize_embedding_dim(raw_vec, target_dim=1536)
-                return (para_hash, norm_vec)
-            except Exception as e:
-                log.warning("Failed to embed paragraph %s: %s", para_hash, e)
-                return None
+            for attempt in range(2):
+                try:
+                    raw_vec = await provider.generate_embedding(text)
+                    norm_vec = _normalize_embedding_dim(raw_vec, target_dim=1536)
+                    return (para_hash, norm_vec)
+                except Exception as e:
+                    if attempt == 0:
+                        await asyncio.sleep(1.0)  # brief backoff on rate limit
+                    else:
+                        log.warning("Failed to embed paragraph %s: %s", para_hash, e)
+            return None
 
         results = await asyncio.gather(*[_embed_one(r) for r in batch])
 
@@ -73,9 +87,13 @@ async def index_book_paragraphs(db: aiosqlite.Connection, book_id: int, batch_si
                     log.warning("Failed to insert docs_vec for %s: %s", para_hash, e)
 
         await db.commit()
+        # Brief throttle between batches
+        if i + batch_size < len(rows):
+            await asyncio.sleep(0.2)
 
     log.info("Indexed %d paragraphs for book %d in docs_vec", indexed_count, book_id)
     return indexed_count
+
 
 
 async def auto_index_book_background(book_id: int):
@@ -126,12 +144,15 @@ async def search_vector_chunks(db: aiosqlite.Connection, book_id: int, query: st
 
     except Exception as e:
         log.warning("Vector similarity search fallback to keyword text search: %s", e)
-        # Fallback keyword match if vector extension is unindexed or yields zero
-        words = [w for w in query.split() if len(w) > 3]
-        kw = words[0] if words else query[:20]
+        # Fallback: multi-keyword LIKE search using up to 5 significant words from the query
+        words = [w.strip(".,!?\"'") for w in query.split() if len(w) > 3][:5]
+        if not words:
+            words = [query[:20]]
+        like_clause = " OR ".join(["text LIKE ?" for _ in words])
+        params = tuple([book_id] + [f"%{w}%" for w in words] + [limit])
         cur = await db.execute(
-            "SELECT para_hash, text FROM paragraphs WHERE book_id = ? AND text LIKE ? LIMIT ?",
-            (book_id, f"%{kw}%", limit),
+            f"SELECT para_hash, text FROM paragraphs WHERE book_id = ? AND ({like_clause}) LIMIT ?",
+            params,
         )
         rows = await cur.fetchall()
         return [{"para_hash": r["para_hash"], "text": r["text"], "distance": 0.5} for r in rows]

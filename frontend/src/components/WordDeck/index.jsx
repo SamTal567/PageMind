@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { fsrs, Rating } from 'ts-fsrs'
 import { useUiStore, useReaderStore } from '../../store'
-import { getWordDeck, generateQuiz, updateWordFsrs } from '../../api/wordDeck'
+import { getWordDeck, generateQuiz, updateWordFsrs, deleteWordCard } from '../../api/wordDeck'
 import styles from './WordDeck.module.css'
 
 const f = fsrs()
@@ -10,7 +10,9 @@ export default function WordDeck({ bookId }) {
   const [cards, setCards] = useState([])
   const [loading, setLoading] = useState(false)
   const [flipped, setFlipped] = useState(null)
+  const [filter, setFilter] = useState('all') // 'all' | 'due'
   const wordDeckRefreshToken = useUiStore((s) => s.wordDeckRefreshToken)
+  const addToast = useUiStore((s) => s.addToast)
 
   // Quiz state
   const [quiz, setQuiz] = useState(null)
@@ -28,6 +30,17 @@ export default function WordDeck({ bookId }) {
       .catch(() => setCards([]))
       .finally(() => setLoading(false))
   }, [bookId, wordDeckRefreshToken])
+
+  async function handleDeleteCard(e, cardId) {
+    e.stopPropagation()
+    setCards((prev) => prev.filter((c) => c.id !== cardId))
+    try {
+      await deleteWordCard(cardId)
+      addToast('Word removed from deck', 'info')
+    } catch {
+      addToast('Failed to delete word', 'error')
+    }
+  }
 
   async function handleFsrsReview(e, card, ratingValue) {
     e.stopPropagation() // Don't flip card back immediately
@@ -106,6 +119,18 @@ export default function WordDeck({ bookId }) {
     const days = Math.round(diffHours / 24)
     return `In ${days}d`
   }
+
+  const dueCount = cards.filter((c) => {
+    const s = getDueStatus(c)
+    return s === 'Due Now' || s === 'Due Today'
+  }).length
+
+  const displayCards = filter === 'due'
+    ? cards.filter((c) => {
+        const s = getDueStatus(c)
+        return s === 'Due Now' || s === 'Due Today'
+      })
+    : cards
 
   // Quiz view
   if (quiz && quiz.length > 0) {
@@ -186,7 +211,36 @@ export default function WordDeck({ bookId }) {
   return (
     <section className={styles.deck} aria-label="Word deck">
       <div className={styles.deckHeader}>
-        <span className={styles.deckCount}>{cards.length} word{cards.length !== 1 ? 's' : ''} saved</span>
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <button
+            onClick={() => setFilter('all')}
+            style={{
+              background: filter === 'all' ? 'var(--pm-color-accent)' : 'transparent',
+              color: filter === 'all' ? '#fff' : 'var(--pm-color-text-secondary)',
+              border: '1px solid var(--pm-color-border)',
+              borderRadius: '999px',
+              padding: '0.25rem 0.65rem',
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+            }}
+          >
+            All ({cards.length})
+          </button>
+          <button
+            onClick={() => setFilter('due')}
+            style={{
+              background: filter === 'due' ? 'var(--pm-color-accent)' : 'transparent',
+              color: filter === 'due' ? '#fff' : 'var(--pm-color-text-secondary)',
+              border: '1px solid var(--pm-color-border)',
+              borderRadius: '999px',
+              padding: '0.25rem 0.65rem',
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+            }}
+          >
+            Due ({dueCount})
+          </button>
+        </div>
         <button
           className={styles.quizBtn}
           onClick={handleQuiz}
@@ -196,7 +250,7 @@ export default function WordDeck({ bookId }) {
         </button>
       </div>
       <div className={styles.grid}>
-        {cards.map((card) => {
+        {displayCards.map((card) => {
           const dueStatus = getDueStatus(card)
           const isDue = dueStatus === 'Due Now' || dueStatus === 'Due Today'
           const sentenceSnippet = card.book_sentence
@@ -222,6 +276,22 @@ export default function WordDeck({ bookId }) {
                 <span className={`${styles.dueBadge} ${isDue ? styles.dueBadgeActive : ''}`}>
                   {dueStatus}
                 </span>
+                <button
+                  onClick={(e) => handleDeleteCard(e, card.id)}
+                  title="Remove word from deck"
+                  style={{
+                    position: 'absolute',
+                    top: '0.5rem',
+                    right: '0.5rem',
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--pm-color-text-tertiary)',
+                    cursor: 'pointer',
+                    padding: '0.2rem',
+                  }}
+                >
+                  ✕
+                </button>
                 <span className={styles.flipHint}>Click to flip ↺</span>
               </div>
 

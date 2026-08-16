@@ -126,7 +126,7 @@ def _sanitize_text(text: str) -> str:
 
 # ---------- Helpers ----------
 
-LineTuple = Tuple[float, float, str, float]  # (y, x, text, font_size)
+LineTuple = Tuple[float, float, str, float, float]  # (y, x, text, font_size, bbox_width)
 
 
 def _is_chapter_heading(line: str, font_size: float, body_size: float,
@@ -189,14 +189,17 @@ def _estimate_global_body_font_size(doc) -> float:
     """
     sizes: Dict[float, int] = {}
     for page_num in range(len(doc)):
-        page = doc[page_num]
-        for block in page.get_text("dict")["blocks"]:
-            if block.get("type") != 0:
-                continue
-            for line in block.get("lines", []):
-                for span in line.get("spans", []):
-                    sz = round(span["size"], 1)
-                    sizes[sz] = sizes.get(sz, 0) + len(span["text"])
+        try:
+            page = doc[page_num]
+            for block in page.get_text("dict")["blocks"]:
+                if block.get("type") != 0:
+                    continue
+                for line in block.get("lines", []):
+                    for span in line.get("spans", []):
+                        sz = round(span["size"], 1)
+                        sizes[sz] = sizes.get(sz, 0) + len(span["text"])
+        except Exception:
+            continue  # skip corrupted pages gracefully
     return max(sizes, key=sizes.get) if sizes else 12.0
 
 
@@ -213,9 +216,10 @@ def _extract_lines(page) -> List[LineTuple]:
                 text += span["text"]
                 size = max(size, span["size"])
             if text.strip():
-                y = line_obj["bbox"][1]
-                x = line_obj["bbox"][0]
-                lines.append((y, x, text.strip(), size))
+                bbox = line_obj["bbox"]
+                y, x = bbox[1], bbox[0]
+                bbox_w = bbox[2] - bbox[0]
+                lines.append((y, x, text.strip(), size, bbox_w))
     lines.sort(key=lambda t: (t[0], t[1]))
     return lines
 
@@ -231,7 +235,7 @@ def _strip_headers_footers(lines: List[LineTuple], page_height: float,
     top_threshold = page_height * 0.08
     bottom_threshold = page_height * 0.92
     result = []
-    for y, x, text, size in lines:
+    for y, x, text, size, bw in lines:
         # Spatial filter: skip lines in header/footer zones
         if y < top_threshold or y > bottom_threshold:
             # Still allow if the text looks like a chapter heading (sometimes
@@ -246,7 +250,7 @@ def _strip_headers_footers(lines: List[LineTuple], page_height: float,
             if not _CHAPTER_RE.match(text.strip()):
                 continue
 
-        result.append((y, x, text, size))
+        result.append((y, x, text, size, bw))
     return result
 
 
@@ -260,7 +264,7 @@ def _merge_drop_caps(lines: List[LineTuple], body_size: float) -> List[LineTuple
       with the quote preserved.
     """
     skip: set = set()
-    for i, (y, x, text, size) in enumerate(lines):
+    for i, (y, x, text, size, bw) in enumerate(lines):
         if i in skip:
             continue
         raw = text.strip()
@@ -279,9 +283,9 @@ def _merge_drop_caps(lines: List[LineTuple], body_size: float) -> List[LineTuple
         for j in range(i + 1, min(i + 6, len(lines))):
             if j in skip:
                 continue
-            jy, jx, jtext, jsize = lines[j]
+            jy, jx, jtext, jsize, jbw = lines[j]
             if jsize <= body_size * 1.3 and jtext and jtext[0].islower():
-                lines[j] = (jy, jx, quote_prefix + core + jtext, jsize)
+                lines[j] = (jy, jx, quote_prefix + core + jtext, jsize, jbw)
                 skip.add(i)
                 break
     # Build output: all lines except the consumed drop-cap indices
@@ -320,7 +324,7 @@ def _detect_paragraph_style(lines: List[LineTuple], body_size: float):
     """
     body_xs = []
     body_ys = []
-    for y, x, text, size in lines:
+    for y, x, text, size, _bw in lines:
         if size <= body_size * 1.3 and len(text) > 10:
             body_xs.append(round(x))
             body_ys.append(y)
@@ -418,54 +422,65 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
     toc = doc.get_toc()
     valid_toc = [t for t in toc if t[2] > 0] if toc else []
 
-    # Pre-extract all pages text with paragraph structure
+    # Pre-extract all pages — text, processed lines, and scene break data.
+    # Cached here so Tier 2 doesn't re-extract (2x speedup on large PDFs).
     page_texts = {}
+    page_cache = {}  # reused by Tier 2: {page_num: {lines, scene_break_ys, width, height}}
     for page_num in range(len(doc)):
-        page = doc[page_num]
-        page_rect = page.rect
-        page_height = page_rect.height
-        page_width = page_rect.width
+        try:
+            page = doc[page_num]
+            page_rect = page.rect
+            page_height = page_rect.height
+            page_width = page_rect.width
 
-        raw_lines = _extract_lines(page)
-        if not raw_lines:
+            raw_lines = _extract_lines(page)
+            if not raw_lines:
+                page_texts[page_num] = ""
+                page_cache[page_num] = {"lines": [], "scene_break_ys": [], "width": page_width, "height": page_height}
+                continue
+
+            # Fix #2: Strip headers/footers
+            lines = _strip_headers_footers(raw_lines, page_height, page_line_fingerprints)
+            if not lines:
+                page_texts[page_num] = ""
+                page_cache[page_num] = {"lines": [], "scene_break_ys": [], "width": page_width, "height": page_height}
+                continue
+
+            lines = _merge_drop_caps(lines, body_size)
+            left_margin, para_indent, use_indent, line_height = _detect_paragraph_style(lines, body_size)
+
+            # Fix #8: Detect scene break images on this page
+            scene_break_ys = _has_scene_break_image(page, page_width, page_height)
+
+            # Cache processed data for Tier 2 reuse
+            page_cache[page_num] = {"lines": lines, "scene_break_ys": scene_break_ys, "width": page_width, "height": page_height}
+
+            page_text = ""
+            prev_y: float | None = None
+            for y, x, text, size, _bw in lines:
+                is_new_para = False
+                if prev_y is not None and size <= body_size * 1.3:
+                    if use_indent and abs(round(x) - para_indent) < body_size * 0.6:
+                        is_new_para = True
+                    if y - prev_y > line_height * 2.0:
+                        is_new_para = True
+
+                # Fix #8: Insert scene break marker if an image break is between prev_y and y
+                if prev_y is not None:
+                    for sby in scene_break_ys:
+                        if prev_y < sby < y:
+                            page_text += "\n* * *\n"
+                            break
+
+                if is_new_para:
+                    page_text += "\n"
+                page_text += text + "\n"
+                prev_y = y
+
+            page_texts[page_num] = page_text.strip()
+        except Exception:
             page_texts[page_num] = ""
-            continue
-
-        # Fix #2: Strip headers/footers
-        lines = _strip_headers_footers(raw_lines, page_height, page_line_fingerprints)
-        if not lines:
-            page_texts[page_num] = ""
-            continue
-
-        lines = _merge_drop_caps(lines, body_size)
-        left_margin, para_indent, use_indent, line_height = _detect_paragraph_style(lines, body_size)
-
-        # Fix #8: Detect scene break images on this page
-        scene_break_ys = _has_scene_break_image(page, page_width, page_height)
-
-        page_text = ""
-        prev_y: float | None = None
-        for y, x, text, size in lines:
-            is_new_para = False
-            if prev_y is not None and size <= body_size * 1.3:
-                if use_indent and abs(round(x) - para_indent) < body_size * 0.6:
-                    is_new_para = True
-                if y - prev_y > line_height * 2.0:
-                    is_new_para = True
-
-            # Fix #8: Insert scene break marker if an image break is between prev_y and y
-            if prev_y is not None:
-                for sby in scene_break_ys:
-                    if prev_y < sby < y:
-                        page_text += "\n* * *\n"
-                        break
-
-            if is_new_para:
-                page_text += "\n"
-            page_text += text + "\n"
-            prev_y = y
-
-        page_texts[page_num] = page_text.strip()
+            page_cache[page_num] = {"lines": [], "scene_break_ys": [], "width": 0, "height": 0}
 
     # Apply TIER 1 if TOC exists
     if valid_toc:
@@ -505,34 +520,24 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
         last_heading_page = -1  # Fix #6: Track when last heading was detected
 
         for page_num in range(len(doc)):
-            page = doc[page_num]
-            page_rect = page.rect
-            page_width = page_rect.width
-            page_height = page_rect.height
-
-            raw_lines = _extract_lines(page)
-            if not raw_lines:
-                continue
-
-            # Fix #2: Strip headers/footers
-            lines = _strip_headers_footers(raw_lines, page_height, page_line_fingerprints)
+            # Reuse cached page data from pre-scan (eliminates double extraction)
+            cached = page_cache.get(page_num, {})
+            lines = cached.get("lines", [])
             if not lines:
                 continue
+            page_width = cached.get("width", 0)
+            scene_break_ys = cached.get("scene_break_ys", [])
 
-            lines = _merge_drop_caps(lines, body_size)
             left_margin, para_indent, use_indent, line_height = _detect_paragraph_style(lines, body_size)
 
-            heading_count = sum(1 for _, _, t, s in lines if _CHAPTER_RE.match(t.strip()))
+            heading_count = sum(1 for _, _, t, s, _ in lines if _CHAPTER_RE.match(t.strip()))
             is_toc_page = heading_count > 4
 
-            # Fix #8: Scene break images
-            scene_break_ys = _has_scene_break_image(page, page_width, page_height)
-
             prev_y = None
-            for idx, (y, x, text, size) in enumerate(lines):
+            for idx, (y, x, text, size, bw) in enumerate(lines):
                 # --- Chapter heading check ---
                 # Fix #7: Pass page_width and line positioning for centered text detection
-                line_bbox_width = len(text) * (size * 0.5)  # rough estimate
+                line_bbox_width = bw  # actual bbox width from PyMuPDF
                 if not is_toc_page and _is_chapter_heading(
                     text, size, body_size,
                     page_width=page_width, line_x=x,
@@ -586,7 +591,7 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
                         peek_idx = idx + peek_offset
                         if peek_idx >= len(lines):
                             break
-                        peek_y, peek_x, peek_text, peek_size = lines[peek_idx]
+                        peek_y, peek_x, peek_text, peek_size, _peek_bw = lines[peek_idx]
                         peek_stripped = peek_text.strip()
                         # Must be large font, short text, not a chapter keyword, close vertically
                         if (peek_size >= body_size * 1.2
@@ -643,15 +648,20 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
 
         new_chapters = []
         if len(parts) > 2:
-            # Chunk by scene breaks
+            # Chunk by scene breaks — estimate start page from text position
+            total_pages = len(doc)
+            total_len = max(len(text), 1)
+            char_offset = 0
             for i, part in enumerate(parts):
                 if part.strip():
+                    est_page = max(1, int((char_offset / total_len) * total_pages) + 1)
                     new_chapters.append({
                         "number": len(new_chapters) + 1,
                         "title": f"Section {len(new_chapters) + 1}",
-                        "start_page": chapters[0]["start_page"] if chapters else 1,
+                        "start_page": est_page,
                         "text_content": part.strip(),
                     })
+                char_offset += len(part) + 5  # account for separator chars
         else:
             # Chunk by 15-page sections
             chunk_text = ""

@@ -46,22 +46,38 @@ def _build_provider(cfg: dict) -> BaseAIProvider:
 
 def get_provider() -> BaseAIProvider:
     """Return the currently active AI provider. Initializes default if needed."""
-    global _active_provider
+    global _active_provider, _config
     if _active_provider is None:
         if os.environ.get("OPENAI_API_KEY"):
-            _active_provider = _build_provider({
+            _config = {
                 "provider": "openai",
                 "api_key": os.environ["OPENAI_API_KEY"],
                 "text_model": os.environ.get("OPENAI_TEXT_MODEL", "gpt-4o-mini"),
+                "image_model": "dall-e-3",
                 "embedding_model": os.environ.get("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"),
-            })
+            }
+            _active_provider = _build_provider(_config)
             log.info("AI Provider initialized: OpenAI (%s)", os.environ.get("OPENAI_TEXT_MODEL", "gpt-4o-mini"))
         elif os.environ.get("GEMINI_API_KEY"):
-            _active_provider = _build_provider({"provider": "gemini"})
+            _config = {
+                "provider": "gemini",
+                "api_key": os.environ["GEMINI_API_KEY"],
+                "text_model": "gemini-2.0-flash",
+                "image_model": "gemini-2.0-flash-preview-image-generation",
+                "embedding_model": "text-embedding-004",
+            }
+            _active_provider = _build_provider(_config)
             log.info("AI Provider initialized: Gemini (default)")
         else:
             # Fall back to Ollama local
-            _active_provider = _build_provider({"provider": "ollama"})
+            _config = {
+                "provider": "ollama",
+                "base_url": "http://localhost:11434/v1",
+                "text_model": "llama3.2",
+                "image_model": "",
+                "embedding_model": "nomic-embed-text",
+            }
+            _active_provider = _build_provider(_config)
             log.info("AI Provider initialized: Ollama local (default fallback)")
     return _active_provider
 
@@ -78,4 +94,19 @@ def set_provider(cfg: dict) -> BaseAIProvider:
 
 def get_config() -> dict:
     """Return current provider config."""
+    get_provider()  # Ensure initialized
     return _config.copy()
+
+
+def get_provider_info() -> dict:
+    """Return safe metadata about the active provider for API responses."""
+    cfg = get_config()
+    return {
+        "provider": cfg.get("provider", "unknown"),
+        "text_model": cfg.get("text_model", "unknown"),
+        "image_model": cfg.get("image_model", "unknown"),
+        "embedding_model": cfg.get("embedding_model", "unknown"),
+        "has_api_key": bool(cfg.get("api_key")),
+        "base_url": cfg.get("base_url"),
+    }
+

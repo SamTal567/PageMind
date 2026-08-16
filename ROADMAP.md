@@ -27,21 +27,22 @@ If a new AI agent is picking up this project, here is the current state of the c
 - **Frontend**: React (Vite) + CSS Modules. We have implemented a premium, editorial digital magazine aesthetic using `Cormorant Garamond` and `Plus Jakarta Sans`, complete with glassmorphism and CSS animations. State is managed via Zustand.
 
 ### ✅ What is Working
-- **Library & Uploads**: Users can upload PDFs. The backend parses them, extracts chapters/paragraphs, and saves them to SQLite. The Library page features a massive, cinematic "Continue Reading" hero component, plus metadata edit capabilities (book title & author editing).
-- **Reader Engine**: Reflow Reader with virtualized scrolling (`@tanstack/react-virtual`), restoring scroll position smoothly with bookmark tracking.
-- **RSVP Speed Reader**: Speed reading overlay with standard Spritz ORP alignment (vertical red guide line aligned directly behind the bright red focal letter).
-- **Highlighting & Annotations**: 3-color contextual menu (Quote, Vocab, Visualize), unified centered Annotate modal popup with emoji reactions (`💭 🔥 ❤️ ⭐ 🤔`) and notes.
-- **Task 5 (AI Word Deck & `ts-fsrs` Spaced Repetition)**: Operational with live OpenAI contextual definitions, 3D flip card layout, and `ts-fsrs` memory rating buttons (`Again`, `Hard`, `Good`, `Easy`).
+- **Library & Uploads**: Users can upload PDFs. The backend parses them using a 3-tier cascade parser with page caching, bounding-box heading detection, extracts chapters/paragraphs, and saves them to SQLite. The Library page features a massive, cinematic "Continue Reading" hero component, plus metadata edit capabilities (book title & author editing).
+- **Reader Engine**: Reflow Reader with virtualized scrolling (`@tanstack/react-virtual`), restoring scroll position smoothly with bookmark tracking and debounced scroll listeners.
+- **RSVP Speed Reader**: Speed reading overlay with standard Spritz ORP alignment, tap-to-play/pause, and punctuation-aware rhythm delays.
+- **Highlighting & Annotations**: 3-color contextual menu (Quote, Vocab, Visualize) with viewport edge clamping, deterministic hash fallbacks, multi-color nested span preservation, full deletion support, and unified centered Annotate modal popup with emoji reactions (`💭 🔥 ❤️ ⭐ 🤔`) and notes.
+- **Task 5 (AI Word Deck & `ts-fsrs` Spaced Repetition)**: Operational with live contextual definitions, deduplication across chapters, 3D flip card layout, "All" vs "Due Now" study filter tabs, individual card deletion, and `ts-fsrs` memory rating buttons (`Again`, `Hard`, `Good`, `Easy`).
 - **Task 6 (AI Scene Visualizer)**: Multi-engine image generation pipeline (DALL-E 3 -> Pollinations -> Unsplash fallback -> SVG), inline canvas rendering with `🎨 Key Scene` badges and Lightbox.
-- **Task 7 (Slang & Idioms Scanner)**: `POST /slang/scan` API cached in SQLite `ai_cache` + Instagram-story style popover card deck (`🔥 Slang`).
-- **Task 8 (AI Chapter Quiz Generator)**: `POST /quiz/generate` & `POST /quiz/submit` + step-by-step quiz popover (`📝 Quiz`) with accuracy scoring and confetti.
-- **Task 9 (Character & World Wiki Gallery)**: `GET /books/{id}/gallery` & `POST /gallery/generate-bio` + trading-card Wiki grid (`🌐 Wiki`) with expandable character lore detail modals.
-- **Task 10 (RAG Chatbot Companion & Session Memory)**: `sqlite-vec` vector similarity search across paragraph embeddings using `text-embedding-3-small` + resizable chatbot sidebar (`💬 Chat`) with multi-session memory and `+ New Chat` reset button.
+- **Task 7 (Slang & Idioms Scanner)**: `POST /slang/scan` API cached in SQLite `ai_cache` with full 14k character chapter context window + Instagram-story style popover card deck (`🔥 Slang`) with touch swipe navigation.
+- **Task 8 (AI Chapter Quiz Generator)**: `POST /quiz/generate` & `POST /quiz/submit` with 14k chapter context, historical quiz attempts tracking (`GET /books/{id}/chapters/{id}/quiz-results`), and step-by-step quiz popover (`📝 Quiz`) with accuracy scoring and confetti.
+- **Task 9 (Character & World Wiki Gallery)**: `GET /books/{id}/gallery` & `POST /gallery/generate-bio` + trading-card Wiki grid (`🌐 Wiki`) with entity category filter tabs (`All`, `Characters`, `Locations`, `World Lore`), image error fallback, and local file cleanup on deletion.
+- **Task 10 (RAG Chatbot Companion & Session Memory)**: `sqlite-vec` vector similarity search across paragraph embeddings using `text-embedding-3-small` + active chapter context anchors + formatted markdown rendering in resizable chatbot sidebar (`💬 Chat`) with multi-session memory and `+ New Chat` reset button.
 
 ### 🚀 Immediate Next Priorities
-1. **Production Security & Deployment**: Audit CORS, `.env`, error handling, and deploy to staging.
-2. **PWA & Offline Reading**: Add Service Worker, `manifest.json`, and offline SQLite sync.
+1. **Production Security & Deployment (Task 11)**: Audit CORS, dynamic `VITE_API_URL`, error handling, and deploy to staging.
+2. **PWA & Offline Reading (Task 11)**: Add Service Worker, `manifest.json`, and offline SQLite sync.
 3. **Anki / Notion / Obsidian Export**: Add export options for Word Deck vocabulary to Anki `.apkg` and reading notes to Notion/Obsidian.
+
 
 ---
 
@@ -124,20 +125,24 @@ If a new AI agent is picking up this project, here is the current state of the c
 - [x] **Subtask 4.1: 3-Color Contextual Selection Menu**
   - [x] Floating menu: 🟡 **Yellow** (Quote), 🟢 **Green** (Vocab), 🌸 **Pink** (Visualize).
   - [x] Connect selection to backend `POST /highlights` anchored by `para_hash`.
+  - [x] Viewport boundary clamping ensuring menus never render offscreen + deterministic selection hashing.
+  - [x] Full highlight deletion support (`DELETE /books/{book_id}/highlights/{highlight_id}`).
 - [x] **Subtask 4.2: Paragraph Annotation & Emoji Drawer**
   - [x] Free-form text note drawer + 9 emoji reactions (`💭 🔥 ❤️ ⭐ 🤔 😤 💡 😂 🌟`).
 - [x] **Subtask 4.3: Annotation Journal View**
-  - [x] Chronological diary of book highlights and notes.
+  - [x] Chronological diary of book highlights and notes with nested multi-color highlight span preservation.
 
 ---
 
-### Task 5: AI Feature 1 — AI Word Deck & `FSRS.js` Spaced Repetition
-- [x] **Subtask 5.1: Contextual Definition API (`POST /words/define`)**
+### Task 5: AI Feature 1 — AI Word Deck & `ts-fsrs` Spaced Repetition
+- [x] **Subtask 5.1: Contextual Definition API (`POST /word/define`)**
   - [x] Fetch highlighted word + target sentence (~100 tokens). Check SQLite cache.
+  - [x] Deduplicate repeated word definitions across chapters to keep flashcard decks clean.
   - [x] Generate JSON: `{ word, part_of_speech, definition, book_sentence, example_1, example_2 }`.
 - [x] **Subtask 5.2: Word Deck UI & Flip-Card Quiz**
-  - [x] Interactive 3D Flip-Card UI.
+  - [x] Interactive 3D Flip-Card UI with "All Words" vs "Due Now" study filter tabs and live counters.
   - [x] **Implement `FSRS.js`**: Integrated `ts-fsrs` algorithm with rating buttons (`Again`, `Hard`, `Good`, `Easy`) and database state persistence (`PATCH /words/{id}/fsrs`).
+  - [x] Individual card deletion support (`DELETE /words/{id}`) with optimistic UI removal.
 
 ---
 
@@ -156,26 +161,30 @@ If a new AI agent is picking up this project, here is the current state of the c
 
 ### Task 7: AI Feature 3 — Slang & Idioms Scanner
 - [x] **Subtask 7.1: Slang Scan API (`POST /slang/scan`)**
-  - [x] Scan chapter text for slang, figures of speech, & idioms. Returns literal vs actual meaning + 2 usage examples. Cached in SQLite `ai_cache`.
+  - [x] Scan comprehensive chapter text (up to 14k characters) for slang, figures of speech, & idioms. Returns literal vs actual meaning + 2 usage examples. Cached in SQLite `ai_cache`.
+  - [x] Fixed empty response caching to eliminate redundant AI calls on formal chapters.
 - [x] **Subtask 7.2: Swipeable Cards UI (`frontend/src/components/SlangDeck/`)**
   - [x] Instagram-story-style popover card deck with top segmented progress bars, comparison badges, and keyboard navigation.
+  - [x] Touch swipe gesture support (`onTouchStart`, `onTouchMove`, `onTouchEnd`) for fluid mobile navigation.
 
 ---
 
 ### Task 8: AI Feature 4 — AI Chapter Quiz Generator
 - [x] **Subtask 8.1: Chapter Quiz API (`POST /quiz/generate` & `POST /quiz/submit`)**
-  - [x] Merges chapter text + target green vocabulary words to output 5–7 questions JSON (MCQs, fill-in-the-blank) cached in `ai_cache`.
+  - [x] Merges chapter text (up to 14k characters) + target green vocabulary words to output 5–7 questions JSON (MCQs, fill-in-the-blank) cached in `ai_cache`.
   - [x] Persists user quiz attempt score & answers in SQLite `quiz_results` table.
+  - [x] Added `GET /books/{book_id}/chapters/{chapter_id}/quiz-results` endpoint to retrieve attempt history and high scores.
 - [x] **Subtask 8.2: Interactive Quiz UI (`frontend/src/components/Quiz/`)**
-  - [x] Step-by-step quiz screen with instant option validation, explanation badges, accuracy percentage, and confetti celebration.
+  - [x] Step-by-step quiz screen with resilient multi-strategy answer matcher (`checkAnswerMatch`), instant option validation, explanation badges, accuracy percentage, and score breakdown.
 
 ---
 
 ### Task 9: AI Feature 5 — Character & World Wiki Gallery
 - [x] **Subtask 9.1: Entity Extraction & Bio Generator Backend (`GET /books/{id}/gallery`, `POST /gallery/generate-bio`, `POST /gallery/add`)**
   - [x] Auto-generate spoiler-safe character bios and portraits during character visualization, persisted in SQLite `gallery` table.
+  - [x] Clean up local image files on disk when deleting entity cards (`DELETE /gallery/{id}`).
 - [x] **Subtask 9.2: Visual Wiki Gallery UI (`frontend/src/components/Gallery/`)**
-  - [x] Dedicated trading-card grid UI with entity badges, high-res portraits, expandable bio lore modal, and deletion controls.
+  - [x] Dedicated trading-card grid UI with entity category filter tabs (`All`, `Characters`, `Locations`, `World Lore`), high-res portraits, broken image placeholder fallbacks, expandable bio lore modal, and deletion controls.
 
 ---
 
@@ -185,12 +194,12 @@ If a new AI agent is picking up this project, here is the current state of the c
   - [x] Concurrent batch vector embedding generator (20x faster) + automatic background indexing on PDF upload.
   - [x] Adaptive vector dimension normalizer (1536-dim schema matching across OpenAI & Gemini).
 - [x] **Subtask 10.2: Chatbot API & Dynamic Session Memory (`POST /chat`)**
-  - [x] Package `sqlite-vec` chunks + user notes + active reading chapter (`chapter_num`) into a prompt payload.
-  - [x] Persistent session history stored in SQLite `chat_history` table with multi-session support.
+  - [x] Package `sqlite-vec` chunks + user notes + active reading chapter context anchor (`chapter_num`) into a prompt payload.
+  - [x] Persistent session history stored in SQLite `chat_history` table with multi-session support and session deletion (`DELETE /books/{book_id}/chat/{session_id}`).
 - [x] **Subtask 10.3: Resizable Chatbot Sidebar UI & Multi-Session Controls**
   - [x] Floating sidebar with quick action prompt buttons (*"Explain this chapter"*, *"Summarize key themes"*, *"Who are the main characters?"*).
-  - [x] Multi-session memory management + **"+ New Chat"** session reset button.
-
+  - [x] Multi-session memory management + **"+ New Chat"** session reset button with automatic background session history cleanup.
+  - [x] Clean markdown message rendering with formatted paragraphs, bold text, and bullet lists.
 
 ---
 
@@ -204,3 +213,4 @@ If a new AI agent is picking up this project, here is the current state of the c
 
 ## 🧪 Verification Plan
 Each task will be verified independently. Token logs will be audited during tests to confirm maximum efficiency of the $5 OpenAI API budget and the `sqlite-vec` RAG implementation.
+

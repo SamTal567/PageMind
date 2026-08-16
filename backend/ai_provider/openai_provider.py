@@ -23,13 +23,45 @@ log = logging.getLogger(__name__)
 
 
 def _extract_json(raw: str) -> dict | list:
-    """Robustly extract JSON, stripping markdown fences."""
-    if not raw:
+    """Robustly extract JSON from text, handling markdown fences, preambles, and conversational text."""
+    if not raw or not raw.strip():
         raise ValueError("Empty response")
     text = raw.strip()
-    text = re.sub(r"^```(?:json)?\s*\n?", "", text)
-    text = re.sub(r"\n?\s*```$", "", text)
-    return json.loads(text)
+
+    # 1. Try direct parse first
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    # 2. Try markdown fence extraction
+    code_block = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
+    if code_block:
+        try:
+            return json.loads(code_block.group(1).strip())
+        except json.JSONDecodeError:
+            pass
+
+    # 3. Find outermost JSON object {...} or array [...]
+    first_brace = text.find("{")
+    last_brace = text.rfind("}")
+    first_bracket = text.find("[")
+    last_bracket = text.rfind("]")
+
+    candidates = []
+    if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+        candidates.append(text[first_brace:last_brace + 1])
+    if first_bracket != -1 and last_bracket != -1 and last_bracket > first_bracket:
+        candidates.append(text[first_bracket:last_bracket + 1])
+
+    for candidate in candidates:
+        try:
+            return json.loads(candidate.strip())
+        except json.JSONDecodeError:
+            continue
+
+    raise ValueError(f"Could not parse valid JSON from response: {text[:200]}")
+
 
 
 class OpenAICompatibleProvider(BaseAIProvider):

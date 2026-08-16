@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { useUiStore, useBookStore, useReaderStore } from '../../store'
-import { sendMessage, getChatHistory } from '../../api/chat'
+import { sendMessage, getChatHistory, deleteChatHistory } from '../../api/chat'
 import styles from './Chatbot.module.css'
 
 /* SVG chat icon replaces emoji */
@@ -19,6 +19,35 @@ function formatTime(isoString) {
   } catch {
     return ''
   }
+}
+
+function formatMessageContent(content) {
+  if (!content) return null
+  const paragraphs = content.split(/\n\s*\n/)
+  return paragraphs.map((para, pIdx) => {
+    const lines = para.split('\n')
+    return (
+      <p key={pIdx} style={{ marginBottom: pIdx < paragraphs.length - 1 ? '0.65rem' : '0' }}>
+        {lines.map((line, lIdx) => {
+          // Format bold markers **text**
+          const parts = line.split(/(\*\*[^*]+\*\*)/g)
+          const formattedLine = parts.map((part, partIdx) => {
+            if (part.startsWith('**') && part.endsWith('**')) {
+              return <strong key={partIdx}>{part.slice(2, -2)}</strong>
+            }
+            return part
+          })
+
+          return (
+            <span key={lIdx}>
+              {formattedLine}
+              {lIdx < lines.length - 1 && <br />}
+            </span>
+          )
+        })}
+      </p>
+    )
+  })
 }
 
 const QUICK_PROMPTS = [
@@ -41,6 +70,7 @@ export default function Chatbot({ bookId }) {
   const [isLoading, setIsLoading] = useState(false)
   const [historyLoaded, setHistoryLoaded] = useState(false)
   const bottomRef = useRef(null)
+  const abortRef = useRef(null)   // abort in-flight chat requests on New Chat
 
   // Auto-scroll
   useEffect(() => {
@@ -61,6 +91,7 @@ export default function Chatbot({ bookId }) {
       .then((history) => {
         if (history?.length > 0) {
           setMessages(history.map((m) => ({
+            id: m.id ? String(m.id) : crypto.randomUUID(),
             role: m.role,
             content: m.content,
             time: m.created_at,
@@ -73,11 +104,23 @@ export default function Chatbot({ bookId }) {
       .catch(() => setHistoryLoaded(true))
   }, [isChatOpen, bookId, sessionId])
 
-  function handleNewChat() {
+  async function handleNewChat() {
+    // Abort any in-flight request so its reply doesn't land in the new session
+    abortRef.current?.abort()
+    abortRef.current = null
+    const oldSession = sessionId
     const newSession = `session_${Date.now().toString(36)}`
     setSessionId(newSession)
     setMessages([])
+    setIsLoading(false)
     setHistoryLoaded(false)
+    try {
+      if (bookId && oldSession) {
+        await deleteChatHistory(bookId, oldSession)
+      }
+    } catch {
+      // Ignore background cleanup error
+    }
   }
 
   async function handleSend(textToSend) {
@@ -85,29 +128,40 @@ export default function Chatbot({ bookId }) {
     if (!text || isLoading) return
     setInput('')
     const now = new Date().toISOString()
-    setMessages((m) => [...m, { role: 'user', content: text, time: now }])
+    setMessages((m) => [...m, { id: crypto.randomUUID(), role: 'user', content: text, time: now }])
     setIsLoading(true)
+    const controller = new AbortController()
+    abortRef.current = controller
     try {
       const reply = await sendMessage({
         bookId,
         sessionId,
         message: text,
         chapterNum: currentChapter,
+        signal: controller.signal,
       })
-      setMessages((m) => [...m, {
-        role: 'assistant',
-        content: reply.content,
-        time: new Date().toISOString(),
-      }])
+      // Only update state if this request wasn't aborted (i.e. session didn't change)
+      if (!controller.signal.aborted) {
+        setMessages((m) => [...m, {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          content: reply.content,
+          time: new Date().toISOString(),
+        }])
+      }
     } catch (err) {
+      if (err.name === 'AbortError' || err.name === 'CanceledError') return
       const errMsg = `Sorry, something went wrong: ${err.message}`
       setMessages((m) => [...m, {
+        id: crypto.randomUUID(),
         role: 'assistant',
         content: errMsg,
         time: new Date().toISOString(),
       }])
     } finally {
-      setIsLoading(false)
+      if (!controller.signal.aborted) {
+        setIsLoading(false)
+      }
     }
   }
 
@@ -160,12 +214,12 @@ export default function Chatbot({ bookId }) {
               </p>
             </div>
           )}
-          {messages.map((msg, i) => (
+          {messages.map((msg) => (
             <div
-              key={i}
+              key={msg.id}
               className={`${styles.msg} ${styles[msg.role]}`}
             >
-              <p>{msg.content}</p>
+              <div>{formatMessageContent(msg.content)}</div>
               {msg.time && (
                 <span className={styles.timestamp}>{formatTime(msg.time)}</span>
               )}

@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { generateQuiz, submitQuiz } from '../../api/quiz'
 import styles from './Quiz.module.css'
 
-export default function Quiz({ bookId, chapterId, onClose }) {
+export default function Quiz({ bookId, chapterId, chapterTitle, onClose }) {
   const [questions, setQuestions] = useState([])
   const [currentIndex, setCurrentIndex] = useState(0)
   const [selectedOption, setSelectedOption] = useState(null)
@@ -87,13 +87,14 @@ export default function Quiz({ bookId, chapterId, onClose }) {
       setSelectedOption(null)
       setIsAnswerSubmitted(false)
     } else {
-      // Final submission
+      // Final submission — compute score from userAnswers to avoid React state lag (off-by-one)
       setIsQuizComplete(true)
+      const finalScore = userAnswers.filter((a) => a.correct).length
       try {
         await submitQuiz({
           bookId,
           chapterId,
-          score,
+          score: finalScore,
           total: questions.length,
           answers: userAnswers,
         })
@@ -168,7 +169,8 @@ export default function Quiz({ bookId, chapterId, onClose }) {
                 : '📖 Keep Reading & Practicing!'}
             </h2>
             <p className={styles.scoreSubtitle}>
-              You scored {score} out of {questions.length} questions correctly on Chapter {chapterId}.
+              You scored {score} out of {questions.length} questions correctly
+              {chapterTitle ? ` on “${chapterTitle}”` : ` on Chapter ${chapterId}`}.
             </p>
             <div style={{ display: 'flex', gap: '12px' }}>
               <button className={styles.actionBtn} onClick={handleRetry}>
