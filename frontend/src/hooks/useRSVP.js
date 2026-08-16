@@ -96,6 +96,7 @@ export function useRSVP() {
     currentWord,
     orp,
     progress,
-    intervalMs,
+    intervalMs: Math.round(60000 / (wpm || 300)),
   }
 }
+
