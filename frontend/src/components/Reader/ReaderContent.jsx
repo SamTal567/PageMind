@@ -159,6 +159,7 @@ export default function ReaderContent({
                     <p>{applyHighlights(para.text, highlights)}</p>
                   </AnnotatedParagraph>
                   
+                  {/* ⏸️ Scene Visualizer paused — inline images disabled.
                   {vis && (
                     <InlineVisual
                       imageUrl={vis.image_url}
@@ -167,6 +168,7 @@ export default function ReaderContent({
                       onLoad={() => virtualizer.measure()}
                     />
                   )}
+                  */}
 
                 </div>
               )

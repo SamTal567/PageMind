@@ -10,44 +10,11 @@ export function useChapterVisuals(bookId, chapterNum) {
   const [generating, setGenerating] = useState(false)
   const requestedRef = useRef(null)
 
-  useEffect(() => {
-    if (!bookId || !chapterNum) return
+  // ⏸️ Scene Visualizer paused — skip all visual fetching and return empty map.
+  // To restore: remove this early return and uncomment the getChapterVisuals fetch below.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {}, [])
 
-    const key = `${bookId}-${chapterNum}`
-    if (requestedRef.current === key) return
-    requestedRef.current = key
-
-    setVisualMap({})
-    setGenerating(false)
-
-    function mapImages(images) {
-      const map = {}
-      for (const img of images) {
-        const item = {
-          image_url: img.image_url,
-          prompt: img.prompt,
-          mode: img.mode || 'scene',
-          para_hash: img.para_hash,
-          is_auto: img.is_auto,
-        }
-        if (img.para_hash) map[img.para_hash] = item
-        if (img.para_index !== undefined) map[img.para_index] = item
-      }
-      return map
-    }
-
-    // 1. Try cached visuals first
-    getChapterVisuals(bookId, chapterNum)
-      .then((data) => {
-        const images = data?.images || []
-        if (images.length > 0) {
-          setVisualMap(mapImages(images))
-        }
-        // Auto-generation paused for now as requested
-      })
-      .catch(() => {})
-  }, [bookId, chapterNum])
-
-  return { visualMap, generating: false }
+  return { visualMap: {}, generating: false }
 }
 
