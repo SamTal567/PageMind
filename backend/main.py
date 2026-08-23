@@ -9,6 +9,7 @@ import hashlib
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import List
+from uuid import uuid4
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
@@ -96,6 +97,11 @@ async def get_db():
         await db.close()
 
 
+def build_upload_book_path(filename: str) -> Path:
+    """Return a server-generated PDF path, never a client-controlled path."""
+    return Path(BOOKS_DIR).resolve() / f"{uuid4().hex}.pdf"
+
+
 # ─── Books ────────────────────────────────────────────────────────────────────
 
 @app.post("/books/upload", response_model=BookUploadResponse, tags=["books"])
@@ -106,13 +112,13 @@ async def upload_book(background_tasks: BackgroundTasks, file: UploadFile = File
     Triggers background RAG indexing.
     Returns the new book record with chapter count.
     """
-    if not file.filename.lower().endswith(".pdf"):
+    filename = file.filename or ""
+    if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are accepted")
 
     content = await file.read()
     # Save PDF to disk
-    safe_name = file.filename.replace(" ", "_")
-    file_path = f"{BOOKS_DIR}/{safe_name}"
+    file_path = build_upload_book_path(filename)
     with open(file_path, "wb") as f:
         f.write(content)
 
@@ -841,4 +847,3 @@ async def update_ai_settings(req: AISettingsRequest):
 async def health():
     """Quick health check."""
     return {"status": "ok", "service": "pagemind-api"}
-

@@ -73,8 +73,10 @@ SQLite database is at `./pagemind.db` (initialized in `backend/db.py`):
   - `POST /quiz/generate` generates **10–12 questions** across 5 archetypes: `Word Nuance`, `Real-World Communication`, `Diction Upgrade`, `Natural Collocation`, `Subtext & Rhetoric`. Cache key: `quiz_v2_{book_id}_{chapter_id}`.
   - **Quiz UI**: Question map navigator pills, distinct category badges, 1-click **"➕ Add to Word Deck"** on target words, completion screen with score and word review chips.
 
-- **Task 9 (Character & World Wiki Gallery):**
-  - `GET /books/{id}/gallery`, `POST /gallery/generate-bio`, `POST /gallery/add`, `DELETE /gallery/{entity_id}` (note: route is `/gallery/{entity_id}`, not `/books/{id}/gallery/{entity_id}`). Trading-card grid with category filter tabs, image error fallbacks, expandable bio modal.
+- **Task 9 (Character & World Wiki Gallery — Paused):**
+  - Backend is fully functional: `GET /books/{id}/gallery`, `POST /gallery/generate-bio`, `POST /gallery/add`, `DELETE /gallery/{entity_id}`. `Gallery` component at `frontend/src/components/Gallery/` is complete with trading-card grid, category filters, bio modal, and deletion.
+  - **`🌐 Wiki` button commented out** in `frontend/src/components/Reader/ReaderHeader.jsx` (see comment `🌐 Wiki button — paused for dedicated future enhancement`).
+  - *Paused because auto-population is coupled to the Scene Visualizer (Task 6) — both will be resumed together. To restore: uncomment the Wiki button in `ReaderHeader.jsx` and re-enable auto-visualize in `useChapterVisuals.js`.*
 
 - **Task 10 (RAG Reading Companion Chatbot):**
   - `sqlite-vec` RAG + active chapter context anchor. Multi-session memory, formatted markdown rendering, resizable sidebar, `+ New Chat` session reset, `DELETE /books/{id}/chat/{session_id}`.

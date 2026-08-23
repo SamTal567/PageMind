@@ -10,6 +10,7 @@ if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
 import db as database
+import main
 from main import app
 from rag import _normalize_embedding_dim
 from services.image_service import _extract_character_entity_name
@@ -34,6 +35,18 @@ def test_health_endpoint(client):
     data = response.json()
     assert data["status"] == "ok"
     assert data["service"] == "pagemind-api"
+
+
+def test_upload_path_never_uses_client_filename(monkeypatch, tmp_path):
+    """A malicious upload name must not be able to escape the books directory."""
+    books_dir = tmp_path / "books"
+    monkeypatch.setattr(main, "BOOKS_DIR", str(books_dir))
+
+    upload_path = main.build_upload_book_path("../../outside.pdf")
+
+    assert upload_path.parent == books_dir.resolve()
+    assert upload_path.suffix == ".pdf"
+    assert upload_path.name != "outside.pdf"
 
 
 def test_list_books_endpoint(client):

@@ -68,6 +68,7 @@ export default function ReaderHeader({
           📓 Journal
         </button>
 
+        {/* 🌐 Wiki button — paused for dedicated future enhancement
         <button
           className={styles.settingsBtn}
           onClick={onOpenGallery}
@@ -77,7 +78,7 @@ export default function ReaderHeader({
         >
           🌐 Wiki
         </button>
-
+        */}
         <button
           className={styles.settingsBtn}
           onClick={toggleWordDeck}

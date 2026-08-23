@@ -179,12 +179,15 @@ If a new AI agent is picking up this project, here is the current state of the c
 
 ---
 
-### Task 9: AI Feature 5 — Character & World Wiki Gallery
+### Task 9: AI Feature 5 — Character & World Wiki Gallery *(Paused — Resume Later)*
 - [x] **Subtask 9.1: Entity Extraction & Bio Generator Backend (`GET /books/{id}/gallery`, `POST /gallery/generate-bio`, `POST /gallery/add`)**
   - [x] Auto-generate spoiler-safe character bios and portraits during character visualization, persisted in SQLite `gallery` table.
-  - [x] Clean up local image files on disk when deleting entity cards (`DELETE /gallery/{id}`).
+  - [x] Clean up local image files on disk when deleting entity cards (`DELETE /gallery/{entity_id}`).
+  - [x] **`🌐 Wiki` button removed from reader toolbar** — feature paused alongside Task 6 (Scene Visualizer) since auto-population depends on the visualizer pipeline. All backend routes and the `Gallery` component are intact and ready to resume.
 - [x] **Subtask 9.2: Visual Wiki Gallery UI (`frontend/src/components/Gallery/`)**
-  - [x] Dedicated trading-card grid UI with entity category filter tabs (`All`, `Characters`, `Locations`, `World Lore`), high-res portraits, broken image placeholder fallbacks, expandable bio lore modal, and deletion controls.
+  - [x] Trading-card grid UI with entity category filter tabs (`All`, `Characters`, `Locations`, `World Lore`), high-res portraits, broken image placeholder fallbacks, expandable bio lore modal, and deletion controls.
+
+> ⏸️ **PAUSED**: Wiki auto-population is coupled to the Scene Visualizer (Task 6). Both features will be resumed together in a dedicated future session. To restore, uncomment the `🌐 Wiki` button in `frontend/src/components/Reader/ReaderHeader.jsx` and re-enable auto-visualize in `useChapterVisuals.js`.
 
 ---
 
@@ -205,6 +208,7 @@ If a new AI agent is picking up this project, here is the current state of the c
 
 ### Task 11: Deployment Readiness & PWA
 - [ ] **Subtask 11.1: Production Security**
+  - [x] Generate server-side PDF filenames so uploaded filenames cannot traverse or overwrite paths outside book storage.
   - [ ] Audit CORS, `.env`, and implement centralized Axios error toasts.
 - [ ] **Subtask 11.2: Mobile & PWA Optimization**
   - [ ] `manifest.json`, PWA icons, and service worker caching for offline reading.
@@ -213,4 +217,3 @@ If a new AI agent is picking up this project, here is the current state of the c
 
 ## 🧪 Verification Plan
 Each task will be verified independently. Token logs will be audited during tests to confirm maximum efficiency of the $5 OpenAI API budget and the `sqlite-vec` RAG implementation.
-
