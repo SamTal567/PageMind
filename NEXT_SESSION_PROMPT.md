@@ -55,8 +55,12 @@ SQLite database is at `./pagemind.db` (initialized in `backend/db.py`):
   - Contextual dictionary definitions cached in `ai_cache`. Word deduplication across chapters, 3D flip card layout fixed (no overflow, scrollable body, pinned FSRS bar), "All Words" vs "Due Now" filter tabs, `DELETE /words/{id}` with `ts-fsrs` scheduling (`Again`, `Hard`, `Good`, `Easy`).
   - **Word Deck Card UI Bug Fixed**: Increased `min-height: 250px`, `overflow-y: auto` on `.cardBackBody`, `flex-shrink: 0` on `.fsrsBar` so FSRS rating buttons never overlap the definition.
 
-- **Task 6 (AI Scene Visualizer):**
-  - *Paused intentionally to prioritize reading & vocabulary tools.* Auto-generation in `useChapterVisuals.js` disabled. "Visualise" removed from active `HighlightMenu.jsx`. Infrastructure is intact and ready to resume.
+- **Task 6 (AI Scene Visualizer — Paused):**
+  - Backend API intact: `POST /visualize`, `POST /auto-visualize`, `POST /suggest-visuals`, `GET /books/{id}/chapters/{num}/visuals`.
+  - `useChapterVisuals.js` now returns `{ visualMap: {}, generating: false }` immediately — **no DB or API call is made at all**.
+  - `<InlineVisual>` render block in `ReaderContent.jsx` is commented out.
+  - **Bug fixed**: Cached DB images were still loading on chapter open, causing (1) stale images appearing in reader and (2) chapter auto-scrolling to the bottom. Root cause: `onLoad={() => virtualizer.measure()}` triggered TanStack Virtual re-measurement after async image load, jumping scroll position. Fixed by fully disabling both the fetch and the render.
+  - *To restore: uncomment the `getChapterVisuals` fetch in `useChapterVisuals.js` and the `<InlineVisual>` block in `ReaderContent.jsx`.*
 
 - **Task 7 (Idioms, Slang & Cultural Expressions Coach — Upgraded):**
   - `POST /slang/scan` with 14k character context window. Cache key format: `slang_v2_ch_{book_id}_{chapter_id}`.

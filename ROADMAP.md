@@ -147,10 +147,15 @@ If a new AI agent is picking up this project, here is the current state of the c
 
 ---
 
-### Task 6: AI Feature 2 — AI Scene Visualizer
+### Task 6: AI Feature 2 — AI Scene Visualizer *(Paused — Resume Later)*
 - [x] **Subtask 6.1: Multi-Engine Visualization API (`POST /visualize` & `POST /auto-visualize`)** *(Feature paused for dedicated future enhancement)*
-  - [x] Auto-generation in `useChapterVisuals.js` disabled and "Visualise" removed from active HighlightMenu to focus on core reading & vocabulary tools.
-- [x] **Subtask 6.2: Scene Visualizer UI & Lightbox** *(Paused)*
+  - [x] Auto-generation in `useChapterVisuals.js` fully disabled — the hook now returns `{ visualMap: {}, generating: false }` immediately without making any API or DB calls.
+  - [x] `<InlineVisual>` rendering block commented out in `frontend/src/components/Reader/ReaderContent.jsx`.
+  - [x] **Bug Fixed**: Cached images stored in the DB were still loading and causing (1) stale images appearing in the reader and (2) chapter auto-scrolling to the bottom on open. Root cause was the `onLoad={() => virtualizer.measure()}` callback triggering TanStack Virtual re-measurement after async image load. Both issues resolved by fully disabling the hook and commenting out the render block.
+  - [x] "Visualise" removed from active `HighlightMenu.jsx`.
+- [x] **Subtask 6.2: Scene Visualizer UI & Lightbox** *(Paused — infrastructure intact)*
+
+> ⏸️ **PAUSED**: To restore, uncomment the `getChapterVisuals` fetch in `useChapterVisuals.js` and the `<InlineVisual>` block in `ReaderContent.jsx`.
 
 ---
 
