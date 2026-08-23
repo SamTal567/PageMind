@@ -1,6 +1,6 @@
 fastapi
 uvicorn[standard]
-pymupdf
+pymupdf>=1.28.2,<1.29
 aiosqlite
 python-multipart
 google-genai
@@ -8,4 +8,3 @@ pydantic
 python-dotenv
 httpx
 sqlite-vec
-
