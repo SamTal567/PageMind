@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 import sys
 import os
 import asyncio
+from pathlib import Path
 
 # Ensure backend root is in sys.path
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -17,9 +18,25 @@ from services.image_service import _extract_character_entity_name
 
 
 @pytest.fixture(scope="session", autouse=True)
-def init_test_database():
-    """Ensure SQLite database and tables are created before running tests."""
+def init_test_database(tmp_path_factory):
+    """Create an isolated, minimally seeded database for API tests."""
+    original_db_path = database.DB_PATH
+    database.DB_PATH = str(tmp_path_factory.mktemp("database") / "pagemind.db")
     asyncio.run(database.init_db())
+
+    async def seed_database():
+        db = await database.get_db()
+        book_id = await database.insert_book(db, "Test Book", None, "test.pdf")
+        await database.insert_chapters(
+            db,
+            book_id,
+            [{"number": 1, "title": "Chapter 1", "start_page": 1, "text_content": "Test text."}],
+        )
+        await db.close()
+
+    asyncio.run(seed_database())
+    yield
+    database.DB_PATH = original_db_path
 
 
 @pytest.fixture
@@ -192,3 +209,141 @@ def test_annotations_endpoints(client):
     # 4. Verify gone from listing
     list_after = client.get("/books/1/annotations")
     assert not any(a["id"] == ann_id for a in list_after.json())
+
+
+async def make_test_db(tmp_path):
+    original_db_path = database.DB_PATH
+    database.DB_PATH = str(tmp_path / "media.db")
+    try:
+        await database.init_db()
+        db = await database.get_db()
+    finally:
+        database.DB_PATH = original_db_path
+    book_id = await database.insert_book(db, "Media Test", None, "media.pdf")
+    await database.insert_chapters(
+        db,
+        book_id,
+        [{"number": 1, "title": "Chapter 1", "start_page": 1, "text_content": "One\n\nTwo"}],
+    )
+    chapter_id = (await database.list_chapters(db, book_id))[0]["id"]
+    return db, book_id, chapter_id
+
+
+def sample_media(**overrides):
+    media = {
+        "media_type": "image",
+        "source_page": 12,
+        "page_order": 0,
+        "after_para_index": 0,
+        "bbox": [72.0, 210.0, 540.0, 490.0],
+        "file_path": "generated.png",
+        "width": 936,
+        "height": 560,
+        "caption": "Figure 2. Example architecture",
+        "content_hash": "a" * 64,
+    }
+    media.update(overrides)
+    return media
+
+
+def sample_media_rows():
+    return [
+        sample_media(source_page=13, page_order=1, after_para_index=2, content_hash="b" * 64),
+        sample_media(source_page=12, page_order=0, after_para_index=0),
+    ]
+
+
+def write_png(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n")
+    return path.resolve()
+
+
+def test_chapter_media_round_trip_preserves_order(tmp_path):
+    async def scenario():
+        db, book_id, chapter_id = await make_test_db(tmp_path)
+        try:
+            await database.insert_chapter_media(db, book_id, chapter_id, sample_media_rows())
+            rows = await database.list_chapter_media(db, book_id, chapter_id)
+            assert [(r["after_para_index"], r["page_order"]) for r in rows] == [(0, 0), (2, 1)]
+            assert rows[0]["bbox"] == [72.0, 210.0, 540.0, 490.0]
+            assert "bbox_json" not in rows[0]
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_chapter_media_rows_cascade_on_chapter_delete(tmp_path):
+    async def scenario():
+        db, book_id, chapter_id = await make_test_db(tmp_path)
+        try:
+            await database.insert_chapter_media(db, book_id, chapter_id, sample_media_rows())
+            await database.delete_chapters(db, book_id)
+            assert await database.list_chapter_media(db, book_id, chapter_id) == []
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_finalize_book_media_moves_only_files_from_temp_root(tmp_path):
+    from services.pdf_media_service import finalize_book_media
+
+    temp_root = tmp_path / "temp"
+    media_root = tmp_path / "media"
+    source = write_png(temp_root / "candidate.png")
+    chapters = [{"media": [{**sample_media(), "temporary_file_path": str(source)}]}]
+    finalized = finalize_book_media(media_root, 7, [{"id": 11}], chapters, temp_root=temp_root)
+    chapter_id, media = finalized[0]
+    final_path = Path(media[0]["file_path"])
+    assert chapter_id == 11
+    assert final_path.is_file()
+    assert final_path.parent == (media_root / "7").resolve()
+    assert final_path.name == f"image-p12-0-{'a' * 8}.png"
+    assert "temporary_file_path" not in media[0]
+    assert not source.exists()
+
+
+def test_finalize_book_media_rejects_source_outside_temp_root(tmp_path):
+    from services.pdf_media_service import finalize_book_media
+
+    temp_root = tmp_path / "temp"
+    source = write_png(tmp_path / "outside.png")
+    chapters = [{"media": [{**sample_media(), "temporary_file_path": str(source)}]}]
+    with pytest.raises(ValueError):
+        finalize_book_media(tmp_path / "media", 7, [{"id": 11}], chapters, temp_root=temp_root)
+    assert source.is_file()
+
+
+def test_remove_book_media_removes_valid_book_directory(tmp_path):
+    from services.pdf_media_service import remove_book_media
+
+    media_root = tmp_path / "media"
+    write_png(media_root / "7" / "image.png")
+    remove_book_media(media_root, 7)
+    assert not (media_root / "7").exists()
+
+
+def test_remove_book_media_logs_filesystem_errors(tmp_path, monkeypatch, caplog):
+    import services.pdf_media_service as media_service
+
+    media_root = tmp_path / "media"
+    write_png(media_root / "7" / "image.png")
+
+    def fail_remove(_path):
+        raise OSError("locked")
+
+    monkeypatch.setattr(media_service.shutil, "rmtree", fail_remove)
+    media_service.remove_book_media(media_root, 7)
+    assert "Failed to remove PDF media directory" in caplog.text
+
+
+def test_remove_book_media_cannot_escape_media_root(tmp_path):
+    from services.pdf_media_service import remove_book_media
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    with pytest.raises((TypeError, ValueError)):
+        remove_book_media(tmp_path / "media", "../outside")
+    assert outside.is_dir()

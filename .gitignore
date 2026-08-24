@@ -25,12 +25,16 @@ pagemind.db-shm
 # Generated storage (keep directory structure, ignore contents)
 storage/books/*
 storage/images/*
+storage/pdf-media/*
 backend/storage/books/*
 backend/storage/images/*
+backend/storage/pdf-media/*
 !storage/books/.gitkeep
 !storage/images/.gitkeep
+!storage/pdf-media/.gitkeep
 !backend/storage/books/.gitkeep
 !backend/storage/images/.gitkeep
+!backend/storage/pdf-media/.gitkeep
 
 
 # Frontend build

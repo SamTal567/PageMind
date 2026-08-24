@@ -56,6 +56,22 @@ async def init_db() -> None:
                 word_count   INTEGER NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS chapter_media (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id          INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                chapter_id       INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+                media_type       TEXT NOT NULL CHECK(media_type IN ('image','table')),
+                source_page      INTEGER NOT NULL,
+                page_order       INTEGER NOT NULL,
+                after_para_index INTEGER NOT NULL,
+                bbox_json        TEXT NOT NULL,
+                file_path        TEXT NOT NULL,
+                width            INTEGER NOT NULL,
+                height           INTEGER NOT NULL,
+                caption          TEXT,
+                content_hash     TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS highlights (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id       INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -179,6 +195,10 @@ async def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_annotations_hash ON annotations(book_id, para_hash);
             CREATE INDEX IF NOT EXISTS idx_highlights_chap ON highlights(book_id, chapter_id);
             CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_history(book_id, session_id);
+            CREATE INDEX IF NOT EXISTS idx_chapter_media_order
+                ON chapter_media(book_id, chapter_id, after_para_index, page_order);
+            CREATE INDEX IF NOT EXISTS idx_chapter_media_hash
+                ON chapter_media(book_id, content_hash);
         """)
         
         # Create virtual table for vector embeddings (1536 dim for OpenAI text-embedding-3-small)
@@ -336,9 +356,56 @@ async def resolve_chapter_id(db: aiosqlite.Connection, book_id: int, chapter_num
     return row["id"] if row else None
 
 
+async def insert_chapter_media(db: aiosqlite.Connection, book_id: int,
+                               chapter_id: int, media: list[dict]) -> None:
+    """Bulk-insert finalized media for a chapter."""
+    await db.executemany(
+        """INSERT INTO chapter_media
+           (book_id, chapter_id, media_type, source_page, page_order,
+            after_para_index, bbox_json, file_path, width, height, caption, content_hash)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+        [
+            (
+                book_id,
+                chapter_id,
+                item["media_type"],
+                item["source_page"],
+                item["page_order"],
+                item["after_para_index"],
+                json.dumps(item["bbox"]),
+                item["file_path"],
+                item["width"],
+                item["height"],
+                item.get("caption"),
+                item["content_hash"],
+            )
+            for item in media
+        ],
+    )
+    await db.commit()
+
+
+async def list_chapter_media(db: aiosqlite.Connection, book_id: int,
+                             chapter_id: int) -> List[dict]:
+    cur = await db.execute(
+        """SELECT * FROM chapter_media
+           WHERE book_id=? AND chapter_id=?
+           ORDER BY after_para_index, source_page, page_order""",
+        (book_id, chapter_id),
+    )
+    rows = await cur.fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["bbox"] = json.loads(item.pop("bbox_json"))
+        result.append(item)
+    return result
+
+
 async def delete_chapters(db: aiosqlite.Connection, book_id: int) -> None:
     """Delete all chapters for a book (used by reparse)."""
     await db.execute("DELETE FROM paragraphs WHERE book_id=?", (book_id,))
+    await db.execute("DELETE FROM chapter_media WHERE book_id=?", (book_id,))
     await db.execute("DELETE FROM chapters WHERE book_id=?", (book_id,))
     await db.commit()
 
@@ -853,4 +920,3 @@ async def list_quiz_results(db: aiosqlite.Connection, book_id: int, chapter_id: 
             d["answers"] = []
         results.append(d)
     return results
-
