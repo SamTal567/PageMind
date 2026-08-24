@@ -89,6 +89,12 @@ If a new AI agent is picking up this project, here is the current state of the c
   - [x] Implement `para_hash = MD5(text[:80])[:8]` in `parser.py`.
   - [x] Add `extract_paragraphs()` function to split chapter text into hashed chunks.
   - [x] Add `paragraphs` table and `ai_cache` table to SQLite schema in `db.py`.
+- [ ] **Subtask 1.4: Native PDF Images & Table Rendering**
+  - [x] Extract meaningful embedded images and faithful 2x table crops with deterministic hashing, filtering, and safe paths.
+  - [x] Anchor extracted media to chapters without changing chapter text, paragraph hashes, or text-only parsing behavior.
+  - [ ] Persist extracted media and manage upload, reparse, and deletion lifecycle.
+  - [ ] Expose ordered mixed content blocks and render them in the virtualized reader without scroll jumps.
+  - [ ] Complete end-to-end automated and visual verification.
 
 ---
 
