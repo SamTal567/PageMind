@@ -31,6 +31,8 @@ from typing import List, Dict, Any, Tuple
 
 import fitz  # PyMuPDF
 
+from pdf_media import extract_page_media
+
 # ---------- Regex patterns ----------
 
 _ROMAN_RE = re.compile(
@@ -127,6 +129,8 @@ def _sanitize_text(text: str) -> str:
 # ---------- Helpers ----------
 
 LineTuple = Tuple[float, float, str, float, float]  # (y, x, text, font_size, bbox_width)
+
+_REPEATED_SMALL_MEDIA_MAX_PAGE_AREA_RATIO = 0.05
 
 
 def _is_chapter_heading(line: str, font_size: float, body_size: float,
@@ -389,7 +393,10 @@ def _has_scene_break_image(page, page_width: float, page_height: float) -> List[
 
 # ---------- Main API ----------
 
-def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
+def extract_chapters(
+    pdf_path: str,
+    media_output_dir: str | Path | None = None,
+) -> List[Dict[str, Any]]:
     """
     Extract chapters from a PDF with proper paragraph structure.
     Uses a 3-Tier cascade: TOC Bookmarks -> Visual Heuristics -> Fallback Chunking.
@@ -397,6 +404,8 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
     """
     doc = fitz.open(pdf_path)
     chapters: List[Dict[str, Any]] = []
+    page_start_chapter_keys: Dict[int, int] = {}
+    next_chapter_key = 0
 
     # Fix #1: Global body font size across entire document
     body_size = _estimate_global_body_font_size(doc)
@@ -425,6 +434,8 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
     # Pre-extract all pages — text, processed lines, and scene break data.
     # Cached here so Tier 2 doesn't re-extract (2x speedup on large PDFs).
     page_texts = {}
+    page_media: Dict[int, List[Dict[str, Any]]] = {}
+    media_root = Path(media_output_dir) if media_output_dir is not None else None
     page_cache = {}  # reused by Tier 2: {page_num: {lines, scene_break_ys, width, height}}
     for page_num in range(len(doc)):
         try:
@@ -432,6 +443,11 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
             page_rect = page.rect
             page_height = page_rect.height
             page_width = page_rect.width
+
+            if media_root is not None:
+                page_media[page_num + 1] = extract_page_media(
+                    page, page_num + 1, media_root
+                )
 
             raw_lines = _extract_lines(page)
             if not raw_lines:
@@ -506,10 +522,16 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
                     "number": len(chapters) + 1,
                     "title": title,
                     "start_page": p,
-                    "text_content": ""
+                    "text_content": "",
+                    "_media_key": next_chapter_key,
+                    "_page_end_offsets": {},
+                    "_heading_positions": {},
                 }
+                next_chapter_key += 1
+            page_start_chapter_keys[p] = current_chap["_media_key"]
             if page_texts[page_num]:
                 current_chap["text_content"] += page_texts[page_num] + "\n\n"
+            current_chap["_page_end_offsets"][p] = len(current_chap["text_content"])
 
         if current_chap and current_chap["text_content"].strip():
             chapters.append(current_chap)
@@ -520,6 +542,11 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
         last_heading_page = -1  # Fix #6: Track when last heading was detected
 
         for page_num in range(len(doc)):
+            p = page_num + 1
+            if current is not None:
+                page_start_chapter_keys[p] = current["_media_key"]
+                current["_page_end_offsets"][p] = len(current["text_content"])
+
             # Reuse cached page data from pre-scan (eliminates double extraction)
             cached = page_cache.get(page_num, {})
             lines = cached.get("lines", [])
@@ -581,7 +608,12 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
                         "title": title,
                         "start_page": page_num + 1,
                         "text_content": "",
+                        "_media_key": next_chapter_key,
+                        "_page_end_offsets": {p: 0},
+                        "_heading_positions": {p: [(y, next_chapter_key)]},
                     }
+                    next_chapter_key += 1
+                    page_start_chapter_keys.setdefault(p, current["_media_key"])
                     last_heading_page = page_num
 
                     # Fix #3: Multi-line title merging
@@ -612,7 +644,12 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
                         "title": "Chapter 1",
                         "start_page": page_num + 1,
                         "text_content": "",
+                        "_media_key": next_chapter_key,
+                        "_page_end_offsets": {p: 0},
+                        "_heading_positions": {},
                     }
+                    next_chapter_key += 1
+                    page_start_chapter_keys.setdefault(p, current["_media_key"])
 
                 # Fix #8: Insert scene break if an image break exists between prev_y and y
                 if prev_y is not None:
@@ -631,6 +668,7 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
                 if is_new_para:
                     current["text_content"] += "\n"
                 current["text_content"] += text + "\n"
+                current["_page_end_offsets"][p] = len(current["text_content"])
                 prev_y = y
 
         if current is not None:
@@ -660,6 +698,8 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
                         "title": f"Section {len(new_chapters) + 1}",
                         "start_page": est_page,
                         "text_content": part.strip(),
+                        "_page_end_offsets": {},
+                        "_heading_positions": {},
                     })
                 char_offset += len(part) + 5  # account for separator chars
         else:
@@ -675,17 +715,131 @@ def extract_chapters(pdf_path: str) -> List[Dict[str, Any]]:
                             "title": f"Section {len(new_chapters) + 1} (Pages {start_p}-{p_num+1})",
                             "start_page": start_p,
                             "text_content": chunk_text.strip(),
+                            "_page_end_offsets": {},
+                            "_heading_positions": {},
                         })
                     chunk_text = ""
                     start_p = p_num + 2
 
         if new_chapters:
             chapters = new_chapters
+            page_start_chapter_keys = {}
+            next_chapter_key = 0
+            for chapter_index, chapter in enumerate(chapters):
+                chapter["_media_key"] = next_chapter_key
+                next_chapter_key += 1
+                range_start = max(1, chapter["start_page"])
+                if chapter_index + 1 < len(chapters):
+                    range_end = max(
+                        range_start,
+                        chapters[chapter_index + 1]["start_page"] - 1,
+                    )
+                else:
+                    range_end = len(doc)
+                range_end = min(len(doc), range_end)
+                page_weights = [
+                    max(len(page_texts.get(page_number - 1, "")), 1)
+                    for page_number in range(range_start, range_end + 1)
+                ]
+                total_weight = max(sum(page_weights), 1)
+                cumulative_weight = 0
+                for page_number, page_weight in zip(
+                    range(range_start, range_end + 1), page_weights
+                ):
+                    cumulative_weight += page_weight
+                    page_start_chapter_keys[page_number] = chapter["_media_key"]
+                    chapter["_page_end_offsets"][page_number] = round(
+                        len(chapter["text_content"])
+                        * cumulative_weight
+                        / total_weight
+                    )
 
     # Fix #5: Unicode normalization on all chapter text
     for c in chapters:
-        c["text_content"] = _sanitize_text(c["text_content"]).strip()
+        raw_text = c["text_content"]
+        normalized_offsets = {
+            page_number: len(_sanitize_text(raw_text[:page_end_offset]).strip())
+            for page_number, page_end_offset in c.get("_page_end_offsets", {}).items()
+        }
+        c["text_content"] = _sanitize_text(raw_text).strip()
         c["title"] = _sanitize_text(c["title"]).strip()
+        c["_page_end_offsets"] = normalized_offsets
+
+    if media_root is not None:
+        hash_pages: Dict[str, set[int]] = {}
+        for page_number, items in page_media.items():
+            for item in items:
+                if item.get("media_type") == "image" and item.get("content_hash"):
+                    hash_pages.setdefault(item["content_hash"], set()).add(page_number)
+
+        for page_number, items in page_media.items():
+            page_width = page_cache.get(page_number - 1, {}).get("width", 0)
+            page_height = page_cache.get(page_number - 1, {}).get("height", 0)
+            page_area = page_width * page_height
+            filtered_items = []
+            for item in items:
+                bbox = item.get("bbox", (0, 0, 0, 0))
+                bbox_area = max(0, bbox[2] - bbox[0]) * max(0, bbox[3] - bbox[1])
+                repeated_across_pages = len(hash_pages.get(item.get("content_hash"), set())) > 1
+                is_small_image = (
+                    item.get("media_type") == "image"
+                    and page_area > 0
+                    and bbox_area / page_area <= _REPEATED_SMALL_MEDIA_MAX_PAGE_AREA_RATIO
+                )
+                if repeated_across_pages and is_small_image:
+                    Path(item["temporary_file_path"]).unlink(missing_ok=True)
+                    continue
+                filtered_items.append(item)
+            page_media[page_number] = filtered_items
+
+        chapters_by_key = {c["_media_key"]: c for c in chapters}
+        for chapter in chapters:
+            chapter["media"] = []
+
+        for page_number in sorted(page_media):
+            for item in sorted(
+                page_media[page_number], key=lambda media: media.get("page_order", 0)
+            ):
+                media_y = item.get("bbox", (0, 0, 0, 0))[1]
+                preceding_headings = []
+                for chapter in chapters:
+                    for heading_y, chapter_key in chapter.get(
+                        "_heading_positions", {}
+                    ).get(page_number, []):
+                        if heading_y <= media_y:
+                            preceding_headings.append((heading_y, chapter_key))
+
+                if preceding_headings:
+                    target_key = max(preceding_headings, key=lambda value: value[0])[1]
+                else:
+                    target_key = page_start_chapter_keys.get(page_number)
+
+                target = chapters_by_key.get(target_key)
+                if target is None:
+                    eligible = [
+                        chapter
+                        for chapter in chapters
+                        if chapter["start_page"] <= page_number
+                    ]
+                    target = eligible[-1] if eligible else (chapters[0] if chapters else None)
+                if target is None:
+                    continue
+
+                paragraphs = extract_paragraphs(target["text_content"])
+                page_end_offset = target.get("_page_end_offsets", {}).get(
+                    page_number, len(target["text_content"])
+                )
+                page_prefix = target["text_content"][:page_end_offset]
+                after_para_index = len(extract_paragraphs(page_prefix)) - 1
+                if paragraphs:
+                    after_para_index = min(after_para_index, len(paragraphs) - 1)
+                anchored_item = dict(item)
+                anchored_item["after_para_index"] = after_para_index
+                target["media"].append(anchored_item)
+
+    for chapter in chapters:
+        for key in [key for key in chapter if key.startswith("_")]:
+            del chapter[key]
 
     doc.close()
     return chapters

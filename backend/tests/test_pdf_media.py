@@ -10,6 +10,8 @@ backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
+import parser
+from parser import extract_chapters, extract_paragraphs
 from pdf_media import extract_page_media, safe_media_path
 
 
@@ -36,11 +38,55 @@ def make_media_pdf(path: Path) -> None:
 
 def make_two_page_repeated_image_pdf(path: Path) -> None:
     doc = fitz.open()
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 92, 50), False)
+    pix.clear_with(0x4A90E2)
+    for page_number in range(1, 3):
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), f"Chapter {page_number}", fontsize=20)
+        page.insert_text(
+            (72, 110),
+            f"Body text for chapter {page_number} keeps the parser in its normal chapter flow.",
+            fontsize=12,
+        )
+        page.insert_image(fitz.Rect(260, 150, 352, 200), pixmap=pix)
+    doc.save(path)
+
+
+def make_two_page_repeated_large_image_pdf(path: Path) -> None:
+    doc = fitz.open()
     pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 140), False)
     pix.clear_with(0x4A90E2)
-    for _ in range(2):
+    for page_number in range(1, 3):
         page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), f"Chapter {page_number}", fontsize=20)
+        page.insert_text(
+            (72, 110),
+            f"Body text for chapter {page_number} accompanies a substantial repeated figure.",
+            fontsize=12,
+        )
         page.insert_image(fitz.Rect(100, 150, 500, 383), pixmap=pix)
+    doc.save(path)
+
+
+def make_shared_page_chapters_pdf(path: Path) -> None:
+    doc = fitz.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((72, 72), "Chapter 1", fontsize=20)
+    page.insert_text((72, 110), "The first chapter has its own opening paragraph.", fontsize=12)
+    page.insert_text((72, 300), "Chapter 2", fontsize=20)
+    page.insert_text((72, 335), "The second chapter starts before the figure.", fontsize=12)
+
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 140), False)
+    pix.clear_with(0x4A90E2)
+    page.insert_image(fitz.Rect(100, 370, 500, 603), pixmap=pix)
+    doc.save(path)
+
+
+def make_text_pdf(path: Path) -> None:
+    doc = fitz.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((72, 72), "Chapter 1", fontsize=20)
+    page.insert_text((72, 110), "A text-only paragraph remains exactly the same.", fontsize=12)
     doc.save(path)
 
 
@@ -182,3 +228,50 @@ def test_write_failure_removes_partial_media(tmp_path, monkeypatch):
         assert extract_page_media(doc[0], 1, output_dir) == []
 
     assert list(output_dir.iterdir()) == []
+
+
+def test_extract_chapters_keeps_text_and_adds_media_anchors(tmp_path):
+    pdf_path = tmp_path / "mixed.pdf"
+    make_media_pdf(pdf_path)
+    baseline = extract_chapters(str(pdf_path))
+    enriched = extract_chapters(str(pdf_path), media_output_dir=tmp_path / "media")
+    assert [c["text_content"] for c in enriched] == [c["text_content"] for c in baseline]
+    assert [extract_paragraphs(c["text_content"]) for c in enriched] == [
+        extract_paragraphs(c["text_content"]) for c in baseline
+    ]
+    assert all("media" not in chapter for chapter in baseline)
+    assert enriched[0]["media"]
+    assert all(item["after_para_index"] >= -1 for item in enriched[0]["media"])
+    assert all(not key.startswith("_") for chapter in enriched for key in chapter)
+
+
+def test_media_after_heading_on_shared_page_uses_new_chapter(tmp_path):
+    pdf_path = tmp_path / "shared-page.pdf"
+    make_shared_page_chapters_pdf(pdf_path)
+    chapters = extract_chapters(str(pdf_path), media_output_dir=tmp_path / "media")
+    assert len(chapters) == 2
+    assert chapters[0].get("media", []) == []
+    assert [item["media_type"] for item in chapters[1]["media"]] == ["image"]
+
+
+def test_media_failure_preserves_text_chapters(tmp_path, monkeypatch):
+    pdf_path = tmp_path / "text.pdf"
+    make_text_pdf(pdf_path)
+    baseline = extract_chapters(str(pdf_path))
+    monkeypatch.setattr(parser, "extract_page_media", lambda *args, **kwargs: [])
+    enriched = extract_chapters(str(pdf_path), media_output_dir=tmp_path / "media")
+    assert [chapter["text_content"] for chapter in enriched] == [chapter["text_content"] for chapter in baseline]
+
+
+def test_repeated_small_image_is_removed_across_pages(tmp_path):
+    pdf_path = tmp_path / "repeated.pdf"
+    make_two_page_repeated_image_pdf(pdf_path)
+    chapters = extract_chapters(str(pdf_path), media_output_dir=tmp_path / "media")
+    assert sum(len(chapter.get("media", [])) for chapter in chapters) == 0
+
+
+def test_repeated_substantial_image_is_preserved_across_pages(tmp_path):
+    pdf_path = tmp_path / "repeated-large.pdf"
+    make_two_page_repeated_large_image_pdf(pdf_path)
+    chapters = extract_chapters(str(pdf_path), media_output_dir=tmp_path / "media")
+    assert sum(len(chapter.get("media", [])) for chapter in chapters) == 2
