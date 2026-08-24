@@ -25,6 +25,9 @@ def finalize_book_media(
     temp_root: Path,
 ) -> list[tuple[int, list[dict]]]:
     """Move staged chapter media into a validated per-book directory."""
+    if len(chapter_rows) != len(chapters):
+        raise ValueError("chapter_rows and chapters must have equal lengths")
+
     temp = temp_root.resolve()
     target = book_media_dir(media_root, book_id)
     planned_moves = []

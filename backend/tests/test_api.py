@@ -316,6 +316,26 @@ def test_finalize_book_media_rejects_source_outside_temp_root(tmp_path):
     assert source.is_file()
 
 
+def test_finalize_book_media_rejects_chapter_count_mismatch_before_move(tmp_path):
+    from services.pdf_media_service import finalize_book_media
+
+    temp_root = tmp_path / "temp"
+    media_root = tmp_path / "media"
+    first_source = write_png(temp_root / "first.png")
+    trailing_source = write_png(temp_root / "trailing.png")
+    chapters = [
+        {"media": [{**sample_media(), "temporary_file_path": str(first_source)}]},
+        {"media": [{**sample_media(page_order=1), "temporary_file_path": str(trailing_source)}]},
+    ]
+
+    with pytest.raises(ValueError):
+        finalize_book_media(media_root, 7, [{"id": 11}], chapters, temp_root=temp_root)
+
+    assert first_source.is_file()
+    assert trailing_source.is_file()
+    assert not media_root.exists()
+
+
 def test_remove_book_media_removes_valid_book_directory(tmp_path):
     from services.pdf_media_service import remove_book_media
 
