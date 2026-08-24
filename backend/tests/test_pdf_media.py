@@ -258,7 +258,11 @@ def test_media_failure_preserves_text_chapters(tmp_path, monkeypatch):
     pdf_path = tmp_path / "text.pdf"
     make_text_pdf(pdf_path)
     baseline = extract_chapters(str(pdf_path))
-    monkeypatch.setattr(parser, "extract_page_media", lambda *args, **kwargs: [])
+
+    def raise_media_error(*args, **kwargs):
+        raise RuntimeError("media extraction failed")
+
+    monkeypatch.setattr(parser, "extract_page_media", raise_media_error)
     enriched = extract_chapters(str(pdf_path), media_output_dir=tmp_path / "media")
     assert [chapter["text_content"] for chapter in enriched] == [chapter["text_content"] for chapter in baseline]
 

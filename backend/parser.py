@@ -445,9 +445,12 @@ def extract_chapters(
             page_width = page_rect.width
 
             if media_root is not None:
-                page_media[page_num + 1] = extract_page_media(
-                    page, page_num + 1, media_root
-                )
+                try:
+                    page_media[page_num + 1] = extract_page_media(
+                        page, page_num + 1, media_root
+                    )
+                except Exception:
+                    page_media[page_num + 1] = []
 
             raw_lines = _extract_lines(page)
             if not raw_lines:
