@@ -4,6 +4,7 @@ import sys
 import os
 import asyncio
 from pathlib import Path
+import fitz
 
 # Ensure backend root is in sys.path
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -209,6 +210,218 @@ def test_annotations_endpoints(client):
     # 4. Verify gone from listing
     list_after = client.get("/books/1/annotations")
     assert not any(a["id"] == ann_id for a in list_after.json())
+
+
+@pytest.fixture
+def seeded_media_book(media_storage):
+    """A chapter with two paragraphs and a table anchored after paragraph zero."""
+    async def seed():
+        db = await database.get_db()
+        try:
+            book_id = await database.insert_book(db, "Media API Book", None, "media-api.pdf")
+            await database.insert_chapters(
+                db,
+                book_id,
+                [{"number": 1, "title": "Chapter 1", "start_page": 1, "text_content": "First\n\nSecond"}],
+            )
+            chapter_id = (await database.list_chapters(db, book_id))[0]["id"]
+            old_media_file = write_png(Path(main.PDF_MEDIA_DIR) / str(book_id) / "old-media.png")
+            await database.insert_paragraphs(
+                db,
+                book_id,
+                chapter_id,
+                [
+                    {"index": 0, "para_hash": "first-hash", "text": "First"},
+                    {"index": 1, "para_hash": "second-hash", "text": "Second"},
+                ],
+            )
+            await database.insert_chapter_media(
+                db,
+                book_id,
+                chapter_id,
+                [sample_media(media_type="table", after_para_index=0, file_path=str(old_media_file))],
+            )
+            return book_id
+        finally:
+            await db.close()
+
+    return asyncio.run(seed())
+
+
+@pytest.fixture
+def seeded_text_book():
+    """A legacy text-only chapter with no stored media rows."""
+    async def seed():
+        db = await database.get_db()
+        try:
+            book_id = await database.insert_book(db, "Text API Book", None, "text-api.pdf")
+            await database.insert_chapters(
+                db,
+                book_id,
+                [{"number": 1, "title": "Chapter 1", "start_page": 1, "text_content": "Only text"}],
+            )
+            chapter_id = (await database.list_chapters(db, book_id))[0]["id"]
+            await database.insert_paragraphs(
+                db,
+                book_id,
+                chapter_id,
+                [{"index": 0, "para_hash": "text-only-hash", "text": "Only text"}],
+            )
+            return book_id
+        finally:
+            await db.close()
+
+    return asyncio.run(seed())
+
+
+def test_chapter_endpoint_returns_backward_compatible_mixed_blocks(client, seeded_media_book):
+    """Removing ordered content blocks must break mixed text-and-media chapter responses."""
+    book_id = seeded_media_book
+    response = client.get(f"/books/{book_id}/chapters/1/text")
+    assert response.status_code == 200
+    body = response.json()
+    assert "text_content" in body
+    assert "paragraphs" in body
+    assert [block["type"] for block in body["content_blocks"]] == [
+        "paragraph", "table", "paragraph"
+    ]
+
+
+def test_old_chapter_without_media_synthesizes_paragraph_blocks(client, seeded_text_book):
+    """A text-only chapter must still expose paragraph content blocks after media support is added."""
+    response = client.get(f"/books/{seeded_text_book}/chapters/1/text")
+    body = response.json()
+    assert response.status_code == 200
+    assert all(block["type"] == "paragraph" for block in body["content_blocks"])
+
+
+@pytest.fixture
+def media_storage(monkeypatch, tmp_path):
+    storage_root = tmp_path / "storage"
+    (storage_root / "books").mkdir(parents=True)
+    monkeypatch.setattr(main, "STORAGE_PATH", str(storage_root))
+    monkeypatch.setattr(main, "BOOKS_DIR", str(storage_root / "books"))
+    monkeypatch.setattr(main, "PDF_MEDIA_DIR", str(storage_root / "pdf-media"))
+    return storage_root
+
+
+def test_upload_finalizes_extracted_media(client, monkeypatch, media_storage):
+    """Omitting staged-media finalization must leave uploaded media unavailable to the chapter API."""
+    def fake_extract_chapters(_pdf_path, media_output_dir):
+        staged_file = write_png(Path(media_output_dir) / "staged-image.png")
+        return [{
+            "number": 1,
+            "title": "Chapter 1",
+            "start_page": 1,
+            "text_content": "Uploaded text",
+            "media": [{
+                **sample_media(source_page=1, temporary_file_path=str(staged_file)),
+            }],
+        }]
+
+    monkeypatch.setattr(main.pdf_parser, "detect_title_author", lambda _path: {"title": "Uploaded", "author": None})
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fake_extract_chapters)
+
+    response = client.post(
+        "/books/upload",
+        files={"file": ("book.pdf", b"not-a-real-pdf", "application/pdf")},
+    )
+
+    assert response.status_code == 200
+    book_id = response.json()["id"]
+
+    async def media_rows():
+        db = await database.get_db()
+        try:
+            chapter_id = (await database.list_chapters(db, book_id))[0]["id"]
+            return await database.list_chapter_media(db, book_id, chapter_id)
+        finally:
+            await db.close()
+
+    rows = asyncio.run(media_rows())
+    assert len(rows) == 1
+    assert Path(rows[0]["file_path"]).is_file()
+    assert Path(rows[0]["file_path"]).name == f"image-p1-0-{'a' * 8}.png"
+
+
+@pytest.fixture
+def text_pdf_bytes():
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Chapter 1\n\nA text-only upload still succeeds.")
+    try:
+        return document.tobytes()
+    finally:
+        document.close()
+
+
+def test_upload_survives_media_extraction_failure(client, monkeypatch, media_storage, text_pdf_bytes):
+    """A media extraction failure must not reject an otherwise text-readable upload."""
+    monkeypatch.setattr(main.pdf_parser, "extract_page_media", lambda *args, **kwargs: [])
+    response = client.post(
+        "/books/upload",
+        files={"file": ("book.pdf", text_pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 200
+    assert response.json()["chapters_count"] >= 1
+
+
+def test_reparse_replaces_media_records_and_files(client, seeded_media_book, monkeypatch):
+    """Reparse must replace stale chapter-media rows and their old on-disk files together."""
+    def fake_reparse_chapters_with_one_media(_pdf_path, media_output_dir):
+        staged_file = write_png(Path(media_output_dir) / "reparsed-table.png")
+        return [{
+            "number": 1,
+            "title": "Reparsed Chapter",
+            "start_page": 1,
+            "text_content": "Reparsed text",
+            "media": [{
+                **sample_media(media_type="table", source_page=2, temporary_file_path=str(staged_file)),
+            }],
+        }]
+
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fake_reparse_chapters_with_one_media)
+    response = client.post(f"/admin/reparse/{seeded_media_book}")
+
+    assert response.status_code == 200
+
+    async def media_rows():
+        db = await database.get_db()
+        try:
+            chapter_id = (await database.list_chapters(db, seeded_media_book))[0]["id"]
+            return await database.list_chapter_media(db, seeded_media_book, chapter_id)
+        finally:
+            await db.close()
+
+    rows = asyncio.run(media_rows())
+    assert len(rows) == 1
+    media_dir = Path(main.PDF_MEDIA_DIR) / str(seeded_media_book)
+    assert [file.name for file in media_dir.iterdir()] == [f"table-p2-0-{'a' * 8}.png"]
+
+
+def test_reparse_keeps_existing_content_when_parsing_fails(client, seeded_media_book, monkeypatch):
+    """Deleting chapter rows before parsing succeeds would destroy readable existing content."""
+    def fail_reparse(*_args, **_kwargs):
+        raise RuntimeError("parse failed")
+
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fail_reparse)
+    with pytest.raises(RuntimeError, match="parse failed"):
+        client.post(f"/admin/reparse/{seeded_media_book}")
+
+    response = client.get(f"/books/{seeded_media_book}/chapters/1/text")
+    assert response.status_code == 200
+    assert [block["type"] for block in response.json()["content_blocks"]] == ["paragraph", "table", "paragraph"]
+
+
+def test_delete_book_removes_validated_media_directory(client, seeded_media_book):
+    """Deleting a book must also remove its validated per-book media directory."""
+    media_dir = Path(main.PDF_MEDIA_DIR) / str(seeded_media_book)
+    assert media_dir.is_dir()
+
+    response = client.delete(f"/books/{seeded_media_book}")
+
+    assert response.status_code == 200
+    assert not media_dir.exists()
 
 
 async def make_test_db(tmp_path):

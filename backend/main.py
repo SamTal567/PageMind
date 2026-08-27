@@ -6,12 +6,14 @@ from __future__ import annotations
 import os
 import json
 import hashlib
+import tempfile
 from pathlib import Path
 from contextlib import asynccontextmanager
+from collections import defaultdict
 from typing import List
 from uuid import uuid4
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, BackgroundTasks
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
@@ -30,6 +32,7 @@ import gemini
 import rag
 import parser as pdf_parser
 import services.image_service as image_service
+from services.pdf_media_service import finalize_book_media, remove_book_media
 from ai_provider.registry import get_provider, set_provider, get_config as get_ai_config, get_provider_info
 
 from models import (
@@ -52,6 +55,7 @@ from models import (
 STORAGE_PATH = os.getenv("STORAGE_PATH", "./storage")
 BOOKS_DIR = f"{STORAGE_PATH}/books"
 IMAGES_DIR = f"{STORAGE_PATH}/images"
+PDF_MEDIA_DIR = f"{STORAGE_PATH}/pdf-media"
 
 
 
@@ -60,6 +64,7 @@ async def lifespan(app: FastAPI):
     await database.init_db()
     Path(BOOKS_DIR).mkdir(parents=True, exist_ok=True)
     Path(IMAGES_DIR).mkdir(parents=True, exist_ok=True)
+    Path(PDF_MEDIA_DIR).mkdir(parents=True, exist_ok=True)
 
     yield
 
@@ -82,6 +87,7 @@ app.add_middleware(
 # Serve generated images as static files
 app.mount("/images", StaticFiles(directory=IMAGES_DIR, check_dir=False), name="images")
 app.mount("/storage/images", StaticFiles(directory=IMAGES_DIR, check_dir=False), name="storage_images")
+app.mount("/pdf-media", StaticFiles(directory=PDF_MEDIA_DIR, check_dir=False), name="pdf_media")
 
 
 # Serve PDF files for the native canvas reader
@@ -95,6 +101,29 @@ async def get_db():
         yield db
     finally:
         await db.close()
+
+
+def to_media_block(item: dict, request: Request) -> dict:
+    return {
+        "type": item["media_type"],
+        "id": item["id"],
+        "source_page": item["source_page"],
+        "url": str(request.url_for("pdf_media", path=f"{item['book_id']}/{Path(item['file_path']).name}")),
+        "width": item["width"],
+        "height": item["height"],
+        "caption": item.get("caption"),
+    }
+
+
+def build_content_blocks(paragraphs: list[dict], media: list[dict], request: Request) -> list[dict]:
+    by_anchor: dict[int, list[dict]] = defaultdict(list)
+    for item in media:
+        by_anchor[item["after_para_index"]].append(item)
+    blocks = [to_media_block(item, request) for item in by_anchor.pop(-1, [])]
+    for paragraph in paragraphs:
+        blocks.append({"type": "paragraph", **paragraph})
+        blocks.extend(to_media_block(item, request) for item in by_anchor.pop(paragraph["index"], []))
+    return blocks
 
 
 def build_upload_book_path(filename: str) -> Path:
@@ -122,32 +151,38 @@ async def upload_book(background_tasks: BackgroundTasks, file: UploadFile = File
     with open(file_path, "wb") as f:
         f.write(content)
 
-    # Extract metadata + chapters
-    meta = pdf_parser.detect_title_author(file_path)
-    chapters = pdf_parser.extract_chapters(file_path)
+    with tempfile.TemporaryDirectory(dir=STORAGE_PATH) as temp_dir:
+        # Extract metadata + chapters
+        meta = pdf_parser.detect_title_author(file_path)
+        chapters = pdf_parser.extract_chapters(file_path, media_output_dir=temp_dir)
 
-    if not chapters:
-        import os
-        os.remove(file_path)
-        raise HTTPException(
-            status_code=400,
-            detail="Failed to parse text from the uploaded document. The file may be empty or encrypted."
+        if not chapters:
+            os.remove(file_path)
+            raise HTTPException(
+                status_code=400,
+                detail="Failed to parse text from the uploaded document. The file may be empty or encrypted."
+            )
+
+        book_id = await database.insert_book(
+            db,
+            title=meta["title"],
+            author=meta["author"],
+            file_path=str(file_path),
         )
+        await database.insert_chapters(db, book_id, chapters)
 
-    book_id = await database.insert_book(
-        db,
-        title=meta["title"],
-        author=meta["author"],
-        file_path=file_path,
-    )
-    await database.insert_chapters(db, book_id, chapters)
+        # Extract and store paragraph chunks with hashes for each chapter
+        chapter_rows = await database.list_chapters(db, book_id)
+        for ch_row, ch_data in zip(chapter_rows, chapters):
+            paras = pdf_parser.extract_paragraphs(ch_data["text_content"])
+            if paras:
+                await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
 
-    # Extract and store paragraph chunks with hashes for each chapter
-    chapter_rows = await database.list_chapters(db, book_id)
-    for ch_row, ch_data in zip(chapter_rows, chapters):
-        paras = pdf_parser.extract_paragraphs(ch_data["text_content"])
-        if paras:
-            await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
+        for chapter_id, media in finalize_book_media(
+            Path(PDF_MEDIA_DIR), book_id, chapter_rows, chapters, Path(temp_dir)
+        ):
+            if media:
+                await database.insert_chapter_media(db, book_id, chapter_id, media)
 
     # Auto-index paragraphs in background for RAG vector search
     background_tasks.add_task(rag.auto_index_book_background, book_id)
@@ -195,6 +230,7 @@ async def delete_book(book_id: int, db=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Book not found")
     
     await database.delete_book(db, book_id)
+    remove_book_media(Path(PDF_MEDIA_DIR), book_id)
     return {"ok": True, "message": "Book deleted successfully"}
 
 
@@ -206,7 +242,7 @@ async def list_chapters(book_id: int, db=Depends(get_db)):
 
 @app.get("/books/{book_id}/chapters/{chapter_num}/text",
          response_model=ChapterTextResponse, tags=["chapters"])
-async def get_chapter_text(book_id: int, chapter_num: int, db=Depends(get_db)):
+async def get_chapter_text(book_id: int, chapter_num: int, request: Request, db=Depends(get_db)):
     """Get full chapter text for AI processing."""
     chapter = await database.get_chapter_text(db, book_id, chapter_num)
     if not chapter:
@@ -214,20 +250,24 @@ async def get_chapter_text(book_id: int, chapter_num: int, db=Depends(get_db)):
         
     paragraphs = await database.list_paragraphs(db, book_id, chapter["id"])
     
+    paragraph_records = [
+        {
+            "index": p["para_index"],
+            "para_hash": p["para_hash"],
+            "text": p["text"],
+        }
+        for p in paragraphs
+    ]
+    media = await database.list_chapter_media(db, book_id, chapter["id"])
+
     return {
         "chapter_id": chapter["id"],
         "number": chapter["number"],
         "title": chapter.get("title"),
         "text_content": chapter["text_content"],
-        "paragraphs": [
-            {
-                "index": p["para_index"],
-                "para_hash": p["para_hash"],
-                "text": p["text"]
-            }
-            for p in paragraphs
-        ],
+        "paragraphs": paragraph_records,
         "word_count": chapter["word_count"],
+        "content_blocks": build_content_blocks(paragraph_records, media, request),
     }
 
 
@@ -268,16 +308,27 @@ async def reparse_book(book_id: int, db=Depends(get_db)):
     book = await database.get_book(db, book_id)
     if not book:
         raise HTTPException(status_code=404, detail="Book not found")
-    chapters = pdf_parser.extract_chapters(book["file_path"])
-    await database.delete_chapters(db, book_id)
-    await database.insert_chapters(db, book_id, chapters)
+    with tempfile.TemporaryDirectory(dir=STORAGE_PATH) as temp_dir:
+        chapters = pdf_parser.extract_chapters(book["file_path"], media_output_dir=temp_dir)
+        if not chapters:
+            raise HTTPException(status_code=400, detail="Failed to parse text from the book document")
 
-    # Rebuild paragraph chunks
-    chapter_rows = await database.list_chapters(db, book_id)
-    for ch_row, ch_data in zip(chapter_rows, chapters):
-        paras = pdf_parser.extract_paragraphs(ch_data["text_content"])
-        if paras:
-            await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
+        await database.delete_chapters(db, book_id)
+        remove_book_media(Path(PDF_MEDIA_DIR), book_id)
+        await database.insert_chapters(db, book_id, chapters)
+
+        # Rebuild paragraph chunks
+        chapter_rows = await database.list_chapters(db, book_id)
+        for ch_row, ch_data in zip(chapter_rows, chapters):
+            paras = pdf_parser.extract_paragraphs(ch_data["text_content"])
+            if paras:
+                await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
+
+        for chapter_id, media in finalize_book_media(
+            Path(PDF_MEDIA_DIR), book_id, chapter_rows, chapters, Path(temp_dir)
+        ):
+            if media:
+                await database.insert_chapter_media(db, book_id, chapter_id, media)
 
     return {"chapters_found": len(chapters)}
 

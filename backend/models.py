@@ -3,7 +3,7 @@ PageMind — Pydantic request/response models.
 All models correspond to FastAPI route contracts.
 """
 from __future__ import annotations
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Literal, Union
 from pydantic import BaseModel, Field
 
 
@@ -50,6 +50,21 @@ class ParagraphRecord(BaseModel):
     para_hash: str
     text: str
 
+
+class ParagraphContentBlock(ParagraphRecord):
+    type: Literal["paragraph"] = "paragraph"
+
+
+class MediaContentBlock(BaseModel):
+    type: Literal["image", "table"]
+    id: int
+    source_page: int
+    url: str
+    width: int
+    height: int
+    caption: Optional[str] = None
+
+
 class ChapterTextResponse(BaseModel):
     chapter_id: int
     number: int
@@ -57,6 +72,7 @@ class ChapterTextResponse(BaseModel):
     text_content: str
     paragraphs: list[ParagraphRecord]
     word_count: int
+    content_blocks: list[Union[ParagraphContentBlock, MediaContentBlock]] = Field(default_factory=list)
 
 
 # ─── Highlights ──────────────────────────────────────────────────────────────
@@ -297,4 +313,3 @@ class AISettingsResponse(BaseModel):
     embedding_model: str
     has_api_key: bool
     base_url: Optional[str] = None
-
