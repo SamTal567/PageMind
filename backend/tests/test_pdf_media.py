@@ -15,14 +15,43 @@ from parser import extract_chapters, extract_paragraphs
 from pdf_media import extract_page_media, safe_media_path
 
 
+def make_detailed_figure_pixmap() -> fitz.Pixmap:
+    figure = fitz.open()
+    canvas = figure.new_page(width=240, height=140)
+    canvas.draw_rect(
+        fitz.Rect(0, 0, 240, 140),
+        color=(0, 0, 0),
+        fill=(0, 0, 0),
+    )
+    canvas.draw_rect(
+        fitz.Rect(18, 18, 92, 82),
+        color=(1, 0.85, 0),
+        fill=(1, 0.85, 0),
+    )
+    canvas.draw_circle(
+        fitz.Point(164, 50),
+        34,
+        color=(0.9, 0.05, 0.05),
+        fill=(0.9, 0.05, 0.05),
+    )
+    canvas.insert_text(
+        fitz.Point(18, 124),
+        "FIGURE 123",
+        fontsize=18,
+        color=(1, 1, 1),
+    )
+    pix = canvas.get_pixmap(alpha=False)
+    figure.close()
+    return pix
+
+
 def make_media_pdf(path: Path) -> None:
     doc = fitz.open()
     page = doc.new_page(width=612, height=792)
     page.insert_text((72, 72), "Chapter 1", fontsize=20)
     page.insert_text((72, 110), "Opening paragraph with enough text for parsing.", fontsize=12)
 
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 140), False)
-    pix.clear_with(0x4A90E2)
+    pix = make_detailed_figure_pixmap()
     page.insert_image(fitz.Rect(100, 150, 500, 383), pixmap=pix)
 
     x0, y0, cell_w, cell_h = 100, 430, 130, 34
@@ -118,6 +147,15 @@ def test_extracts_meaningful_image_as_png(tmp_path):
     image = next(item for item in items if item["media_type"] == "image")
     image_path = Path(image["temporary_file_path"])
     assert image_path.read_bytes().startswith(b"\x89PNG")
+    extracted = fitz.Pixmap(image_path)
+    channels = extracted.n
+    colors = {
+        tuple(extracted.samples[offset : offset + 3])
+        for offset in range(0, len(extracted.samples), channels)
+    }
+    luminances = [sum(color) / 3 for color in colors]
+    assert len(colors) >= 4
+    assert min(luminances) < 50 < 200 < max(luminances)
     assert image["width"] > 0 and image["height"] > 0
     assert image["source_page"] == 1
     assert image["page_order"] == 0
