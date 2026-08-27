@@ -362,6 +362,7 @@ async def reparse_book(book_id: int, db=Depends(get_db)):
 
         try:
             await db.execute("BEGIN")
+            paragraph_links = await database.capture_paragraph_links(db, book_id)
             await database.delete_chapters(db, book_id, commit=False)
             await database.insert_chapters(db, book_id, chapters, commit=False)
 
@@ -369,6 +370,8 @@ async def reparse_book(book_id: int, db=Depends(get_db)):
             for ch_row, paras in zip(chapter_rows, parsed_paragraphs):
                 if paras:
                     await database.insert_paragraphs(db, book_id, ch_row["id"], paras, commit=False)
+
+            await database.relink_paragraph_records(db, book_id, paragraph_links)
 
             media_dir = book_media_dir(Path(PDF_MEDIA_DIR), book_id)
             for ch_row, (_, media) in zip(chapter_rows, staged_media):

@@ -6,7 +6,12 @@ import InlineVisual from './InlineVisual'
 import PdfMediaBlock from './PdfMediaBlock'
 import { applyHighlights } from '../../hooks/useHighlights'
 import { useReaderStore } from '../../store'
-import { getContentBlockKey } from '../../utils/readerContent'
+import {
+  findFirstVisibleParagraphIndex,
+  getContentBlockKey,
+  resolveReadingPosition,
+  serializeReadingPosition,
+} from '../../utils/readerContent'
 import styles from './Reader.module.css'
 
 export default function ReaderContent({
@@ -68,12 +73,13 @@ export default function ReaderContent({
 
     const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
     const saved = localStorage.getItem(scrollKey)
-    if (saved) {
-      setTimeout(() => {
-        virtualizer.scrollToIndex(parseInt(saved, 10), { align: 'start' })
-      }, 50)
-    }
-  }, [bookId, currentChapter, chapterLoading, chapterText])
+    const targetIndex = resolveReadingPosition(saved, blocksToRender)
+    if (targetIndex === null) return
+    const timeoutId = setTimeout(() => {
+      virtualizer.scrollToIndex(targetIndex, { align: 'start' })
+    }, 50)
+    return () => clearTimeout(timeoutId)
+  }, [bookId, currentChapter, chapterLoading, chapterText, chapterBlocks, chapterParagraphs, virtualizer])
 
   // 2. Save scroll position debounced on scroll event
   useEffect(() => {
@@ -85,10 +91,18 @@ export default function ReaderContent({
       clearTimeout(timeoutId)
       timeoutId = setTimeout(() => {
         const items = virtualizer.getVirtualItems()
-        if (items.length > 0) {
-          const topIndex = items[0].index
+        const visibleIndex = findFirstVisibleParagraphIndex(
+          items,
+          blocksToRender,
+          el.scrollTop,
+          el.scrollTop + el.clientHeight,
+        )
+        if (visibleIndex !== null) {
           const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
-          localStorage.setItem(scrollKey, topIndex.toString())
+          localStorage.setItem(
+            scrollKey,
+            serializeReadingPosition(blocksToRender[visibleIndex], visibleIndex),
+          )
         }
       }, 300)
     }
@@ -98,7 +112,7 @@ export default function ReaderContent({
       clearTimeout(timeoutId)
       el.removeEventListener('scroll', handleScroll)
     }
-  }, [containerRef, bookId, currentChapter, chapterLoading, chapterText, virtualizer])
+  }, [containerRef, bookId, currentChapter, chapterLoading, chapterText, chapterBlocks, chapterParagraphs, virtualizer])
 
   // Chapter navigation
   const handlePrevChapter = () => {

@@ -422,6 +422,49 @@ async def delete_chapters(db: aiosqlite.Connection, book_id: int,
         await db.commit()
 
 
+async def capture_paragraph_links(db: aiosqlite.Connection, book_id: int) -> list[dict]:
+    """Capture user records that can be re-anchored after a chapter reparse."""
+    cur = await db.execute(
+        """SELECT 'highlights' AS record_type, h.id AS record_id,
+                  c.number AS chapter_number, h.para_hash
+           FROM highlights h
+           JOIN chapters c ON c.id = h.chapter_id
+           WHERE h.book_id=?
+           UNION ALL
+           SELECT 'annotations' AS record_type, a.id AS record_id,
+                  c.number AS chapter_number, a.para_hash
+           FROM annotations a
+           JOIN chapters c ON c.id = a.chapter_id
+           WHERE a.book_id=?""",
+        (book_id, book_id),
+    )
+    return [dict(row) for row in await cur.fetchall()]
+
+
+async def relink_paragraph_records(db: aiosqlite.Connection, book_id: int,
+                                   links: list[dict]) -> None:
+    """Relink captured records only when the same paragraph survives in the same chapter."""
+    for link in links:
+        cur = await db.execute(
+            """SELECT c.id
+               FROM chapters c
+               JOIN paragraphs p ON p.chapter_id = c.id AND p.book_id = c.book_id
+               WHERE c.book_id=? AND c.number=? AND p.para_hash=?
+               LIMIT 1""",
+            (book_id, link["chapter_number"], link["para_hash"]),
+        )
+        chapter = await cur.fetchone()
+        if chapter is None:
+            continue
+        table = link["record_type"]
+        if table not in {"highlights", "annotations"}:
+            raise ValueError("Unsupported paragraph-link record type")
+        await db.execute(
+            f"UPDATE {table} SET chapter_id=? WHERE id=? AND book_id=?",
+            (chapter["id"], link["record_id"], book_id),
+        )
+
+
 # ─── Paragraphs ───────────────────────────────────────────────────────────────
 
 async def insert_paragraphs(db: aiosqlite.Connection, book_id: int,

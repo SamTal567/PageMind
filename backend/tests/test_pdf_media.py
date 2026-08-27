@@ -12,7 +12,7 @@ if backend_dir not in sys.path:
 
 import parser
 from parser import extract_chapters, extract_paragraphs
-from pdf_media import extract_page_media, safe_media_path
+from pdf_media import MediaBudget, extract_page_media, safe_media_path
 
 
 def make_detailed_figure_pixmap() -> fitz.Pixmap:
@@ -223,6 +223,131 @@ def test_page_failure_returns_empty_media_without_raising(tmp_path):
     assert extract_page_media(BrokenPage(), 1, tmp_path / "out") == []
 
 
+def test_table_detection_failure_keeps_valid_image(tmp_path):
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 140), False)
+    pix.clear_with(0x4A90E2)
+
+    class PageWithBrokenTables:
+        rect = fitz.Rect(0, 0, 612, 792)
+
+        def find_tables(self):
+            raise RuntimeError("broken table detector")
+
+        def get_text(self, *_args, **_kwargs):
+            return {"blocks": [{
+                "type": 1,
+                "bbox": (100, 150, 500, 383),
+                "image": pix.tobytes("png"),
+                "width": 240,
+                "height": 140,
+            }]}
+
+    items = extract_page_media(PageWithBrokenTables(), 1, tmp_path / "out")
+    assert [item["media_type"] for item in items] == ["image"]
+
+
+def test_malformed_image_candidate_does_not_discard_valid_image(tmp_path):
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 140), False)
+    pix.clear_with(0x4A90E2)
+
+    class PageWithMalformedImage:
+        rect = fitz.Rect(0, 0, 612, 792)
+
+        def find_tables(self):
+            return []
+
+        def get_text(self, *_args, **_kwargs):
+            return {"blocks": [
+                {"type": 1, "bbox": (90, 100, 330, 240), "image": b"not-an-image"},
+                {
+                    "type": 1,
+                    "bbox": (100, 300, 500, 533),
+                    "image": pix.tobytes("png"),
+                    "width": 240,
+                    "height": 140,
+                },
+            ]}
+
+    items = extract_page_media(PageWithMalformedImage(), 1, tmp_path / "out")
+    assert len(items) == 1
+    assert items[0]["bbox"] == (100.0, 300.0, 500.0, 533.0)
+
+
+def test_edge_band_decorative_image_is_filtered(tmp_path):
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 200, 40), False)
+    pix.clear_with(0x4A90E2)
+
+    class PageWithHeaderDecoration:
+        rect = fitz.Rect(0, 0, 612, 792)
+
+        def find_tables(self):
+            return []
+
+        def get_text(self, *_args, **_kwargs):
+            return {"blocks": [{
+                "type": 1,
+                "bbox": (100, 10, 300, 50),
+                "image": pix.tobytes("png"),
+                "width": 200,
+                "height": 40,
+            }]}
+
+    assert extract_page_media(PageWithHeaderDecoration(), 1, tmp_path / "out") == []
+
+
+def test_decoded_pixel_and_document_budgets_skip_only_excess_candidates(tmp_path):
+    large = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 140), False)
+    large.clear_with(0x4A90E2)
+    small = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 100, 60), False)
+    small.clear_with(0xD4A017)
+
+    class BudgetPage:
+        rect = fitz.Rect(0, 0, 612, 792)
+
+        def find_tables(self):
+            return []
+
+        def get_text(self, *_args, **_kwargs):
+            return {"blocks": [
+                {
+                    "type": 1,
+                    "bbox": (80, 100, 320, 240),
+                    "image": large.tobytes("png"),
+                    "width": 240,
+                    "height": 140,
+                },
+                {
+                    "type": 1,
+                    "bbox": (80, 300, 280, 420),
+                    "image": small.tobytes("png"),
+                    "width": 100,
+                    "height": 60,
+                },
+            ]}
+
+    budget = MediaBudget(max_item_pixels=10_000, max_document_items=1)
+    first = extract_page_media(BudgetPage(), 1, tmp_path / "one", budget=budget)
+    second = extract_page_media(BudgetPage(), 2, tmp_path / "two", budget=budget)
+    assert [(item["width"], item["height"]) for item in first] == [(100, 60)]
+    assert second == []
+
+    page_count_budget = MediaBudget(max_item_pixels=50_000, max_page_items=1)
+    page_limited = extract_page_media(
+        BudgetPage(), 3, tmp_path / "page-count", budget=page_count_budget
+    )
+    assert len(page_limited) == 1
+
+    page_byte_budget = MediaBudget(max_item_pixels=50_000, max_page_bytes=1)
+    assert extract_page_media(
+        BudgetPage(), 4, tmp_path / "page-bytes", budget=page_byte_budget
+    ) == []
+
+    document_byte_budget = MediaBudget(max_item_pixels=50_000, max_document_bytes=1)
+    assert extract_page_media(
+        BudgetPage(), 5, tmp_path / "document-bytes", budget=document_byte_budget
+    ) == []
+
+
 def test_invalid_table_bbox_does_not_hide_an_image(tmp_path):
     pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 140), False)
     pix.clear_with(0x4A90E2)
@@ -251,6 +376,34 @@ def test_invalid_table_bbox_does_not_hide_an_image(tmp_path):
     assert [item["media_type"] for item in items] == ["image"]
 
 
+def test_failed_table_crop_does_not_discard_other_table(tmp_path):
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 140), False)
+    pix.clear_with(0x4A90E2)
+
+    class Table:
+        def __init__(self, bbox):
+            self.bbox = bbox
+
+    class PageWithOneBrokenCrop:
+        rect = fitz.Rect(0, 0, 612, 792)
+
+        def find_tables(self):
+            return [Table((80, 100, 320, 240)), Table((80, 300, 320, 440))]
+
+        def get_pixmap(self, *, clip, **_kwargs):
+            if clip.y0 < 200:
+                raise RuntimeError("malformed crop")
+            return pix
+
+        def get_text(self, *_args, **_kwargs):
+            return {"blocks": []}
+
+    items = extract_page_media(PageWithOneBrokenCrop(), 1, tmp_path / "out")
+    assert len(items) == 1
+    assert items[0]["media_type"] == "table"
+    assert items[0]["bbox"] == (80.0, 300.0, 320.0, 440.0)
+
+
 def test_write_failure_removes_partial_media(tmp_path, monkeypatch):
     pdf_path = tmp_path / "image.pdf"
     make_media_pdf(pdf_path)
@@ -266,6 +419,37 @@ def test_write_failure_removes_partial_media(tmp_path, monkeypatch):
         assert extract_page_media(doc[0], 1, output_dir) == []
 
     assert list(output_dir.iterdir()) == []
+
+
+def test_cleanup_unlink_failure_is_best_effort(tmp_path, monkeypatch):
+    pdf_path = tmp_path / "image.pdf"
+    make_media_pdf(pdf_path)
+    original_write_bytes = Path.write_bytes
+
+    def write_then_fail(path, data):
+        original_write_bytes(path, data)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_bytes", write_then_fail)
+    monkeypatch.setattr(Path, "unlink", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("locked")))
+    with fitz.open(pdf_path) as doc:
+        assert extract_page_media(doc[0], 1, tmp_path / "out") == []
+
+
+def test_repeated_image_cleanup_failure_preserves_text_result(tmp_path, monkeypatch):
+    pdf_path = tmp_path / "repeated.pdf"
+    make_two_page_repeated_image_pdf(pdf_path)
+    monkeypatch.setattr(
+        Path,
+        "unlink",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("locked")),
+    )
+
+    chapters = extract_chapters(str(pdf_path), media_output_dir=tmp_path / "media")
+
+    assert len(chapters) == 2
+    assert all(chapter["text_content"] for chapter in chapters)
+    assert sum(len(chapter.get("media", [])) for chapter in chapters) == 0
 
 
 def test_extract_chapters_keeps_text_and_adds_media_anchors(tmp_path):

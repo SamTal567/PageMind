@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 import fitz
@@ -12,6 +13,38 @@ MIN_HEIGHT_PT = 32.0
 MIN_PAGE_AREA_RATIO = 0.005
 TABLE_SCALE = 2.0
 TABLE_IMAGE_OVERLAP_RATIO = 0.8
+EDGE_BAND_RATIO = 0.08
+
+
+@dataclass
+class MediaBudget:
+    """Shared limits that bound decoded and stored media across a document."""
+
+    max_item_pixels: int = 25_000_000
+    max_item_bytes: int = 16 * 1024 * 1024
+    max_page_items: int = 24
+    max_page_bytes: int = 32 * 1024 * 1024
+    max_document_items: int = 1_000
+    max_document_bytes: int = 512 * 1024 * 1024
+    document_items: int = 0
+    document_bytes: int = 0
+
+    def can_accept(self, width: int, height: int, byte_count: int,
+                   page_items: int, page_bytes: int) -> bool:
+        return (
+            width > 0
+            and height > 0
+            and width * height <= self.max_item_pixels
+            and byte_count <= self.max_item_bytes
+            and page_items < self.max_page_items
+            and page_bytes + byte_count <= self.max_page_bytes
+            and self.document_items < self.max_document_items
+            and self.document_bytes + byte_count <= self.max_document_bytes
+        )
+
+    def reserve(self, byte_count: int) -> None:
+        self.document_items += 1
+        self.document_bytes += byte_count
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +81,22 @@ def _is_meaningful(rect: fitz.Rect, page_rect: fitz.Rect) -> bool:
     )
 
 
+def _is_edge_band_decoration(rect: fitz.Rect, page_rect: fitz.Rect) -> bool:
+    """Reject image ornaments wholly contained in a narrow header/footer band."""
+    band_height = page_rect.height * EDGE_BAND_RATIO
+    return (
+        rect.y1 <= page_rect.y0 + band_height
+        or rect.y0 >= page_rect.y1 - band_height
+    )
+
+
+def _best_effort_unlink(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not remove partial PDF media file %s", path)
+
+
 def _png_from_image_block(block: dict, page, rect: fitz.Rect) -> bytes:
     image_bytes = block.get("image")
     if image_bytes:
@@ -55,41 +104,82 @@ def _png_from_image_block(block: dict, page, rect: fitz.Rect) -> bytes:
     return page.get_pixmap(clip=rect, alpha=False).tobytes("png")
 
 
-def extract_page_media(page, page_number: int, output_dir: Path) -> list[dict]:
+def extract_page_media(page, page_number: int, output_dir: Path,
+                       budget: MediaBudget | None = None) -> list[dict]:
     """Return accepted table/image PNG metadata; return [] on page-level failure."""
+    budget = budget or MediaBudget()
     created_paths: list[Path] = []
     try:
         page_rect = fitz.Rect(page.rect)
         table_candidates = []
-        tables = page.find_tables()
+        candidate_limit = min(
+            budget.max_page_items,
+            max(0, budget.max_document_items - budget.document_items),
+        )
+        try:
+            tables = page.find_tables()
+        except Exception:
+            logger.warning("Table detection failed on page %s", page_number, exc_info=True)
+            tables = []
         for table in getattr(tables, "tables", tables):
-            bbox = getattr(table, "bbox", None)
-            if not bbox:
-                continue
+            if len(table_candidates) >= candidate_limit:
+                break
             try:
+                bbox = getattr(table, "bbox", None)
+                if not bbox:
+                    continue
                 rect = fitz.Rect(bbox)
-            except (AssertionError, TypeError, ValueError):
-                continue
-            if not _is_meaningful(rect, page_rect):
-                continue
-            pixmap = page.get_pixmap(
-                matrix=fitz.Matrix(TABLE_SCALE, TABLE_SCALE), clip=rect, alpha=False
-            )
-            table_candidates.append(("table", rect, pixmap.tobytes("png"), pixmap.width, pixmap.height))
+                expected_pixels = int(rect.width * TABLE_SCALE) * int(rect.height * TABLE_SCALE)
+                if not _is_meaningful(rect, page_rect) or expected_pixels > budget.max_item_pixels:
+                    continue
+                pixmap = page.get_pixmap(
+                    matrix=fitz.Matrix(TABLE_SCALE, TABLE_SCALE), clip=rect, alpha=False
+                )
+                table_candidates.append(
+                    ("table", rect, pixmap.tobytes("png"), pixmap.width, pixmap.height)
+                )
+            except Exception:
+                logger.warning("Skipping malformed table candidate on page %s", page_number, exc_info=True)
 
         table_rects = [candidate[1] for candidate in table_candidates]
         image_candidates = []
-        for block in page.get_text("dict", sort=True).get("blocks", []):
-            if block.get("type") != 1 or "bbox" not in block:
-                continue
-            rect = fitz.Rect(block["bbox"])
-            if not _is_meaningful(rect, page_rect):
-                continue
-            if any(bbox_overlap_ratio(rect, table_rect) >= TABLE_IMAGE_OVERLAP_RATIO for table_rect in table_rects):
-                continue
-            png = _png_from_image_block(block, page, rect)
-            pixmap = fitz.Pixmap(png)
-            image_candidates.append(("image", rect, png, pixmap.width, pixmap.height))
+        try:
+            blocks = page.get_text("dict", sort=True).get("blocks", [])
+        except Exception:
+            logger.warning("Image block discovery failed on page %s", page_number, exc_info=True)
+            blocks = []
+        for block in blocks:
+            if len(table_candidates) + len(image_candidates) >= candidate_limit:
+                break
+            try:
+                if block.get("type") != 1 or "bbox" not in block:
+                    continue
+                rect = fitz.Rect(block["bbox"])
+                if not _is_meaningful(rect, page_rect) or _is_edge_band_decoration(rect, page_rect):
+                    continue
+                if any(
+                    bbox_overlap_ratio(rect, table_rect) >= TABLE_IMAGE_OVERLAP_RATIO
+                    for table_rect in table_rects
+                ):
+                    continue
+                declared_width = int(block.get("width") or 0)
+                declared_height = int(block.get("height") or 0)
+                if (
+                    declared_width > 0
+                    and declared_height > 0
+                    and declared_width * declared_height > budget.max_item_pixels
+                ):
+                    continue
+                image_bytes = block.get("image")
+                if image_bytes and len(image_bytes) > budget.max_item_bytes:
+                    continue
+                png = _png_from_image_block(block, page, rect)
+                pixmap = fitz.Pixmap(png)
+                if pixmap.width * pixmap.height > budget.max_item_pixels:
+                    continue
+                image_candidates.append(("image", rect, png, pixmap.width, pixmap.height))
+            except Exception:
+                logger.warning("Skipping malformed image candidate on page %s", page_number, exc_info=True)
 
         candidates = sorted(
             table_candidates + image_candidates,
@@ -97,10 +187,22 @@ def extract_page_media(page, page_number: int, output_dir: Path) -> list[dict]:
         )
         output_dir.mkdir(parents=True, exist_ok=True)
         media = []
-        for page_order, (media_type, rect, png, width, height) in enumerate(candidates):
+        page_bytes = 0
+        for media_type, rect, png, width, height in candidates:
+            if not budget.can_accept(width, height, len(png), len(media), page_bytes):
+                continue
+            page_order = len(media)
             path = safe_media_path(output_dir, f"page-{page_number}-{page_order}-{media_type}.png")
             created_paths.append(path)
-            path.write_bytes(png)
+            try:
+                path.write_bytes(png)
+            except Exception:
+                _best_effort_unlink(path)
+                created_paths.remove(path)
+                logger.warning("Skipping unwritable media candidate on page %s", page_number, exc_info=True)
+                continue
+            budget.reserve(len(png))
+            page_bytes += len(png)
             media.append(
                 {
                     "media_type": media_type,
@@ -118,5 +220,5 @@ def extract_page_media(page, page_number: int, output_dir: Path) -> list[dict]:
     except Exception:
         logger.exception("Failed to extract media from page %s", page_number)
         for path in created_paths:
-            path.unlink(missing_ok=True)
+            _best_effort_unlink(path)
         return []

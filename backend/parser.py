@@ -23,6 +23,7 @@ Strategy:
 """
 from __future__ import annotations
 import hashlib
+import logging
 import re
 import unicodedata
 from collections import Counter
@@ -31,7 +32,9 @@ from typing import List, Dict, Any, Tuple
 
 import fitz  # PyMuPDF
 
-from pdf_media import extract_page_media
+from pdf_media import MediaBudget, extract_page_media
+
+logger = logging.getLogger(__name__)
 
 # ---------- Regex patterns ----------
 
@@ -436,6 +439,7 @@ def extract_chapters(
     page_texts = {}
     page_media: Dict[int, List[Dict[str, Any]]] = {}
     media_root = Path(media_output_dir) if media_output_dir is not None else None
+    media_budget = MediaBudget() if media_root is not None else None
     page_cache = {}  # reused by Tier 2: {page_num: {lines, scene_break_ys, width, height}}
     for page_num in range(len(doc)):
         try:
@@ -447,7 +451,7 @@ def extract_chapters(
             if media_root is not None:
                 try:
                     page_media[page_num + 1] = extract_page_media(
-                        page, page_num + 1, media_root
+                        page, page_num + 1, media_root, budget=media_budget
                     )
                 except Exception:
                     page_media[page_num + 1] = []
@@ -790,7 +794,13 @@ def extract_chapters(
                     and bbox_area / page_area <= _REPEATED_SMALL_MEDIA_MAX_PAGE_AREA_RATIO
                 )
                 if repeated_across_pages and is_small_image:
-                    Path(item["temporary_file_path"]).unlink(missing_ok=True)
+                    try:
+                        Path(item["temporary_file_path"]).unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning(
+                            "Could not remove filtered repeated media file %s",
+                            item["temporary_file_path"],
+                        )
                     continue
                 filtered_items.append(item)
             page_media[page_number] = filtered_items

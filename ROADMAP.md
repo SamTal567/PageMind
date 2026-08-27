@@ -95,7 +95,7 @@ If a new AI agent is picking up this project, here is the current state of the c
   - [x] Persist extracted media with validated filesystem finalization/cleanup helpers and isolated SQLite test coverage.
   - [x] Expose ordered mixed content blocks and render them in the virtualized reader without scroll jumps.
   - [x] Complete end-to-end automated and visual verification.
-  - Verification: Python 3.12.10 backend suite `44 passed, 1 warning`; portable frontend suite `8 passed`; explicit real-Chrome browser gate passed; Vite production build `209 modules transformed` with zero errors; deterministic desktop/mobile upload-to-reader visual QA passed.
+  - Verification: Python 3.12.10 backend suite `52 passed, 1 warning`; portable frontend suite `11 passed`; explicit real-Chrome gate passed in an exactly measured 390px shell with stable paragraph progress across two reloads; Vite production build `209 modules transformed` with zero errors; deterministic desktop/mobile upload-to-reader visual QA passed.
   - Out of scope: OCR and semantic HTML table reconstruction.
 
 ---

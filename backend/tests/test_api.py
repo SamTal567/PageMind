@@ -231,8 +231,8 @@ def seeded_media_book(media_storage):
                 book_id,
                 chapter_id,
                 [
-                    {"index": 0, "para_hash": "first-hash", "text": "First"},
-                    {"index": 1, "para_hash": "second-hash", "text": "Second"},
+                    {"index": 0, "para_hash": main.pdf_parser.compute_para_hash("First"), "text": "First"},
+                    {"index": 1, "para_hash": main.pdf_parser.compute_para_hash("Second"), "text": "Second"},
                 ],
             )
             await database.insert_chapter_media(
@@ -357,7 +357,10 @@ def text_pdf_bytes():
 
 def test_upload_survives_media_extraction_failure(client, monkeypatch, media_storage, text_pdf_bytes):
     """A media extraction failure must not reject an otherwise text-readable upload."""
-    monkeypatch.setattr(main.pdf_parser, "extract_page_media", lambda *args, **kwargs: [])
+    def raise_media_error(*_args, **_kwargs):
+        raise RuntimeError("media extraction failed")
+
+    monkeypatch.setattr(main.pdf_parser, "extract_page_media", raise_media_error)
     response = client.post(
         "/books/upload",
         files={"file": ("book.pdf", text_pdf_bytes, "application/pdf")},
@@ -499,6 +502,61 @@ def test_reparse_replaces_media_records_and_files(client, seeded_media_book, mon
     assert len(rows) == 1
     media_dir = Path(main.PDF_MEDIA_DIR) / str(seeded_media_book)
     assert [file.name for file in media_dir.iterdir()] == [f"table-p2-0-{'a' * 8}.png"]
+
+
+def test_reparse_relinks_highlight_and_annotation_to_replacement_chapter(
+    client, seeded_media_book, monkeypatch
+):
+    """Unchanged paragraph anchors must remain visible after chapter rows are replaced."""
+    para_hash = main.pdf_parser.compute_para_hash("First")
+    highlight = client.post(
+        f"/books/{seeded_media_book}/highlights",
+        json={
+            "book_id": seeded_media_book,
+            "chapter_id": 1,
+            "para_hash": para_hash,
+            "color": "yellow",
+            "selected_text": "First",
+            "note": "kept highlight",
+        },
+    )
+    annotation = client.post(
+        f"/books/{seeded_media_book}/annotations",
+        json={
+            "book_id": seeded_media_book,
+            "chapter_id": 1,
+            "para_hash": para_hash,
+            "note_text": "kept annotation",
+            "emojis": ["note"],
+        },
+    )
+    assert highlight.status_code == 200
+    assert annotation.status_code == 200
+
+    def unchanged_reparse(_pdf_path, media_output_dir):
+        staged_file = write_png(Path(media_output_dir) / "replacement.png")
+        return [{
+            "number": 1,
+            "title": "Chapter 1",
+            "start_page": 1,
+            "text_content": "First\n\nSecond",
+            "media": [{
+                **sample_media(source_page=1, temporary_file_path=str(staged_file)),
+            }],
+        }]
+
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", unchanged_reparse)
+    assert client.post(f"/admin/reparse/{seeded_media_book}").status_code == 200
+
+    visible_highlights = client.get(
+        f"/books/{seeded_media_book}/highlights", params={"chapter": 1}
+    ).json()
+    visible_annotations = client.get(f"/books/{seeded_media_book}/annotations").json()
+    assert [item["note"] for item in visible_highlights] == ["kept highlight"]
+    assert [item["note_text"] for item in visible_annotations] == ["kept annotation"]
+    assert visible_highlights[0]["chapter_id"] is not None
+    assert visible_annotations[0]["chapter_id"] == visible_highlights[0]["chapter_id"]
+    assert visible_annotations[0]["chapter_num"] == 1
 
 
 def test_reparse_finalization_failure_preserves_current_content(seeded_media_book, monkeypatch):
