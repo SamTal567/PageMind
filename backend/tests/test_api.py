@@ -399,6 +399,75 @@ def test_upload_finalization_failure_keeps_text_upload(monkeypatch, media_storag
         assert chapter_response.json()["text_content"] == "Upload text survives."
 
 
+def test_upload_metadata_failure_removes_inserted_media_rows(monkeypatch, media_storage):
+    """A later media-row failure must not leave earlier rows pointing at removed files."""
+    def fake_extract_chapters(_pdf_path, media_output_dir):
+        first = write_png(Path(media_output_dir) / "upload-one.png")
+        second = write_png(Path(media_output_dir) / "upload-two.png")
+        return [
+            {
+                "number": 1,
+                "title": "Chapter 1",
+                "start_page": 1,
+                "text_content": "First uploaded chapter.",
+                "media": [{**sample_media(source_page=1, temporary_file_path=str(first))}],
+            },
+            {
+                "number": 2,
+                "title": "Chapter 2",
+                "start_page": 2,
+                "text_content": "Second uploaded chapter.",
+                "media": [{**sample_media(source_page=2, temporary_file_path=str(second))}],
+            },
+        ]
+
+    real_insert = main.database.insert_chapter_media
+    calls = 0
+
+    async def fail_second_insert(db, book_id, chapter_id, media, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("metadata insert failed")
+        await real_insert(db, book_id, chapter_id, media, **kwargs)
+
+    monkeypatch.setattr(main.pdf_parser, "detect_title_author", lambda _path: {"title": "Uploaded", "author": None})
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fake_extract_chapters)
+    monkeypatch.setattr(main.database, "insert_chapter_media", fail_second_insert)
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.post(
+            "/books/upload",
+            files={"file": ("book.pdf", b"text-valid.pdf", "application/pdf")},
+        )
+
+        assert response.status_code == 200
+        book_id = response.json()["id"]
+        chapters = test_client.get(f"/books/{book_id}/chapters").json()
+        assert all(
+            all(
+                block["type"] == "paragraph"
+                for block in test_client.get(
+                    f"/books/{book_id}/chapters/{chapter['number']}/text"
+                ).json()["content_blocks"]
+            )
+            for chapter in chapters
+        )
+        assert not (Path(main.PDF_MEDIA_DIR) / str(book_id)).exists()
+
+    async def media_rows():
+        db = await database.get_db()
+        try:
+            rows = []
+            for chapter in await database.list_chapters(db, book_id):
+                rows.extend(await database.list_chapter_media(db, book_id, chapter["id"]))
+            return rows
+        finally:
+            await db.close()
+
+    assert asyncio.run(media_rows()) == []
+
+
 def test_reparse_replaces_media_records_and_files(client, seeded_media_book, monkeypatch):
     """Reparse must replace stale chapter-media rows and their old on-disk files together."""
     def fake_reparse_chapters_with_one_media(_pdf_path, media_output_dir):
@@ -462,6 +531,66 @@ def test_reparse_finalization_failure_preserves_current_content(seeded_media_boo
         assert [block["type"] for block in chapter_response.json()["content_blocks"]] == [
             "paragraph", "table", "paragraph"
         ]
+
+
+def test_reparse_metadata_failure_preserves_current_content_and_media(seeded_media_book, monkeypatch):
+    """A later metadata insert failure must roll back both new rows and the media swap."""
+    def fake_reparse_chapters(_pdf_path, media_output_dir):
+        first = write_png(Path(media_output_dir) / "replacement-one.png")
+        second = write_png(Path(media_output_dir) / "replacement-two.png")
+        return [
+            {
+                "number": 1,
+                "title": "Replacement 1",
+                "start_page": 1,
+                "text_content": "Replacement one.",
+                "media": [{**sample_media(source_page=1, temporary_file_path=str(first))}],
+            },
+            {
+                "number": 2,
+                "title": "Replacement 2",
+                "start_page": 2,
+                "text_content": "Replacement two.",
+                "media": [{**sample_media(source_page=2, temporary_file_path=str(second))}],
+            },
+        ]
+
+    real_insert = main.database.insert_chapter_media
+    calls = 0
+
+    async def fail_second_insert(db, book_id, chapter_id, media, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("metadata insert failed")
+        await real_insert(db, book_id, chapter_id, media, **kwargs)
+
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fake_reparse_chapters)
+    monkeypatch.setattr(main.database, "insert_chapter_media", fail_second_insert)
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.post(f"/admin/reparse/{seeded_media_book}")
+        assert response.status_code == 500
+
+        chapter_response = test_client.get(f"/books/{seeded_media_book}/chapters/1/text")
+        assert chapter_response.status_code == 200
+        assert chapter_response.json()["text_content"] == "First\n\nSecond"
+        assert [block["type"] for block in chapter_response.json()["content_blocks"]] == [
+            "paragraph", "table", "paragraph"
+        ]
+        assert (Path(main.PDF_MEDIA_DIR) / str(seeded_media_book) / "old-media.png").is_file()
+
+    async def media_rows():
+        db = await database.get_db()
+        try:
+            chapter = (await database.list_chapters(db, seeded_media_book))[0]
+            return await database.list_chapter_media(db, seeded_media_book, chapter["id"])
+        finally:
+            await db.close()
+
+    rows = asyncio.run(media_rows())
+    assert len(rows) == 1
+    assert Path(rows[0]["file_path"]).name == "old-media.png"
 
 
 def test_reparse_keeps_existing_content_when_parsing_fails(client, seeded_media_book, monkeypatch):

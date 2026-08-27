@@ -315,7 +315,8 @@ async def delete_book(db: aiosqlite.Connection, book_id: int) -> None:
 
 # ─── Chapters ─────────────────────────────────────────────────────────────────
 
-async def insert_chapters(db: aiosqlite.Connection, book_id: int, chapters: list) -> None:
+async def insert_chapters(db: aiosqlite.Connection, book_id: int, chapters: list,
+                          commit: bool = True) -> None:
     """Bulk-insert parsed chapters."""
     await db.executemany(
         "INSERT INTO chapters (book_id, number, title, start_page, text_content, word_count) VALUES (?,?,?,?,?,?)",
@@ -325,7 +326,8 @@ async def insert_chapters(db: aiosqlite.Connection, book_id: int, chapters: list
             for ch in chapters
         ],
     )
-    await db.commit()
+    if commit:
+        await db.commit()
 
 
 async def list_chapters(db: aiosqlite.Connection, book_id: int) -> List[dict]:
@@ -357,7 +359,8 @@ async def resolve_chapter_id(db: aiosqlite.Connection, book_id: int, chapter_num
 
 
 async def insert_chapter_media(db: aiosqlite.Connection, book_id: int,
-                               chapter_id: int, media: list[dict]) -> None:
+                               chapter_id: int, media: list[dict],
+                               commit: bool = True) -> None:
     """Bulk-insert finalized media for a chapter."""
     await db.executemany(
         """INSERT INTO chapter_media
@@ -382,7 +385,8 @@ async def insert_chapter_media(db: aiosqlite.Connection, book_id: int,
             for item in media
         ],
     )
-    await db.commit()
+    if commit:
+        await db.commit()
 
 
 async def list_chapter_media(db: aiosqlite.Connection, book_id: int,
@@ -402,18 +406,27 @@ async def list_chapter_media(db: aiosqlite.Connection, book_id: int,
     return result
 
 
-async def delete_chapters(db: aiosqlite.Connection, book_id: int) -> None:
+async def delete_chapter_media(db: aiosqlite.Connection, book_id: int) -> None:
+    """Delete all media metadata for one book without affecting its chapters."""
+    await db.execute("DELETE FROM chapter_media WHERE book_id=?", (book_id,))
+    await db.commit()
+
+
+async def delete_chapters(db: aiosqlite.Connection, book_id: int,
+                          commit: bool = True) -> None:
     """Delete all chapters for a book (used by reparse)."""
     await db.execute("DELETE FROM paragraphs WHERE book_id=?", (book_id,))
     await db.execute("DELETE FROM chapter_media WHERE book_id=?", (book_id,))
     await db.execute("DELETE FROM chapters WHERE book_id=?", (book_id,))
-    await db.commit()
+    if commit:
+        await db.commit()
 
 
 # ─── Paragraphs ───────────────────────────────────────────────────────────────
 
 async def insert_paragraphs(db: aiosqlite.Connection, book_id: int,
-                             chapter_id: int, paragraphs: list) -> None:
+                             chapter_id: int, paragraphs: list,
+                             commit: bool = True) -> None:
     """Bulk-insert parsed paragraph chunks for a chapter."""
     await db.executemany(
         "INSERT INTO paragraphs (book_id, chapter_id, para_index, para_hash, text) VALUES (?,?,?,?,?)",
@@ -422,7 +435,8 @@ async def insert_paragraphs(db: aiosqlite.Connection, book_id: int,
             for p in paragraphs
         ],
     )
-    await db.commit()
+    if commit:
+        await db.commit()
 
 
 async def list_paragraphs(db: aiosqlite.Connection, book_id: int,

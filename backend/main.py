@@ -127,6 +127,16 @@ def build_content_blocks(paragraphs: list[dict], media: list[dict], request: Req
     return blocks
 
 
+def restore_book_media_from_backup(book_id: int, temp_root: Path) -> None:
+    """Restore the pre-reparse media directory after a failed replacement."""
+    media_root = Path(PDF_MEDIA_DIR)
+    current_dir = book_media_dir(media_root, book_id)
+    backup_dir = temp_root / "previous-media"
+    remove_book_media(media_root, book_id)
+    if backup_dir.exists():
+        shutil.move(str(backup_dir), str(current_dir))
+
+
 def replace_book_media_from_staging(staging_root: Path, book_id: int, temp_root: Path) -> None:
     """Replace one validated media directory after its staged files are ready."""
     media_root = Path(PDF_MEDIA_DIR)
@@ -139,9 +149,7 @@ def replace_book_media_from_staging(staging_root: Path, book_id: int, temp_root:
         if staged_dir.exists():
             shutil.move(str(staged_dir), str(current_dir))
     except OSError:
-        remove_book_media(media_root, book_id)
-        if backup_dir.exists():
-            shutil.move(str(backup_dir), str(current_dir))
+        restore_book_media_from_backup(book_id, temp_root)
         raise
 
 
@@ -205,6 +213,7 @@ async def upload_book(background_tasks: BackgroundTasks, file: UploadFile = File
                     await database.insert_chapter_media(db, book_id, chapter_id, media)
         except Exception:
             log.exception("PDF media finalization failed for uploaded book %s", book_id)
+            await database.delete_chapter_media(db, book_id)
             remove_book_media(Path(PDF_MEDIA_DIR), book_id)
 
     # Auto-index paragraphs in background for RAG vector search
@@ -351,20 +360,28 @@ async def reparse_book(book_id: int, db=Depends(get_db)):
             log.exception("PDF media finalization failed while reparsing book %s", book_id)
             raise HTTPException(status_code=500, detail="Failed to finalize extracted media") from exc
 
-        await database.delete_chapters(db, book_id)
-        await database.insert_chapters(db, book_id, chapters)
+        try:
+            await db.execute("BEGIN")
+            await database.delete_chapters(db, book_id, commit=False)
+            await database.insert_chapters(db, book_id, chapters, commit=False)
 
-        chapter_rows = await database.list_chapters(db, book_id)
-        for ch_row, paras in zip(chapter_rows, parsed_paragraphs):
-            if paras:
-                await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
+            chapter_rows = await database.list_chapters(db, book_id)
+            for ch_row, paras in zip(chapter_rows, parsed_paragraphs):
+                if paras:
+                    await database.insert_paragraphs(db, book_id, ch_row["id"], paras, commit=False)
 
-        media_dir = book_media_dir(Path(PDF_MEDIA_DIR), book_id)
-        for ch_row, (_, media) in zip(chapter_rows, staged_media):
-            for item in media:
-                item["file_path"] = str(media_dir / Path(item["file_path"]).name)
-            if media:
-                await database.insert_chapter_media(db, book_id, ch_row["id"], media)
+            media_dir = book_media_dir(Path(PDF_MEDIA_DIR), book_id)
+            for ch_row, (_, media) in zip(chapter_rows, staged_media):
+                for item in media:
+                    item["file_path"] = str(media_dir / Path(item["file_path"]).name)
+                if media:
+                    await database.insert_chapter_media(db, book_id, ch_row["id"], media, commit=False)
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            restore_book_media_from_backup(book_id, Path(temp_dir))
+            log.exception("PDF media metadata failed while reparsing book %s", book_id)
+            raise HTTPException(status_code=500, detail="Failed to save extracted media") from exc
 
     return {"chapters_found": len(chapters)}
 
