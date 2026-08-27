@@ -1,5 +1,6 @@
 import { useState } from 'react'
 
+import { getPdfMediaFrameStyle } from '../../utils/readerContent'
 import styles from './PdfMediaBlock.module.css'
 
 export default function PdfMediaBlock({ block }) {
@@ -8,7 +9,7 @@ export default function PdfMediaBlock({ block }) {
 
   return (
     <figure className={`${styles.figure} ${styles[block.type]}`} aria-label={label}>
-      <div className={styles.frame} style={{ aspectRatio: `${block.width} / ${block.height}` }}>
+      <div className={styles.frame} style={getPdfMediaFrameStyle(block)}>
         {failed
           ? <div className={styles.error} role="status">This PDF visual could not be loaded.</div>
           : <img src={block.url} alt={label} loading="lazy" onError={() => setFailed(true)} />}

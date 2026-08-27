@@ -6,6 +6,7 @@ import InlineVisual from './InlineVisual'
 import PdfMediaBlock from './PdfMediaBlock'
 import { applyHighlights } from '../../hooks/useHighlights'
 import { useReaderStore } from '../../store'
+import { getContentBlockKey } from '../../utils/readerContent'
 import styles from './Reader.module.css'
 
 export default function ReaderContent({
@@ -50,6 +51,7 @@ export default function ReaderContent({
   const virtualizer = useVirtualizer({
     count: blocksToRender.length,
     getScrollElement: () => containerRef.current,
+    getItemKey: (index) => getContentBlockKey(blocksToRender[index], index),
     estimateSize: (index) => {
       const block = blocksToRender[index]
       if (block.type === 'paragraph') return 150
