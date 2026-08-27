@@ -44,6 +44,7 @@ export default function Reader() {
   const { data: chapterData, isLoading: chapterLoading } = useChapterData(bookId, currentChapter, readingMode)
   const chapterText = chapterData?.raw_text || null
   const chapterParagraphs = chapterData?.paragraphs || []
+  const chapterBlocks = chapterData?.content_blocks || []
   const chapterTitle = chapterData?.title || `Chapter ${currentChapter}`
   const wordCount = chapterText ? chapterText.split(/\s+/).length : 0
   const minutesLeft = Math.max(1, Math.ceil(wordCount / 250))
@@ -252,6 +253,7 @@ export default function Reader() {
           chapterLoading={chapterLoading}
           chapterText={chapterText}
           chapterParagraphs={chapterParagraphs}
+          chapterBlocks={chapterBlocks}
           chapterTitle={chapterTitle}
           currentChapter={currentChapter}
           totalChapters={totalChapters}

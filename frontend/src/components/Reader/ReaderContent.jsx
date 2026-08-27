@@ -3,6 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 
 import AnnotatedParagraph from './AnnotatedParagraph'
 import InlineVisual from './InlineVisual'
+import PdfMediaBlock from './PdfMediaBlock'
 import { applyHighlights } from '../../hooks/useHighlights'
 import { useReaderStore } from '../../store'
 import styles from './Reader.module.css'
@@ -11,7 +12,8 @@ export default function ReaderContent({
   readingMode,
   chapterLoading,
   chapterText,
-  chapterParagraphs,
+  chapterParagraphs = [],
+  chapterBlocks = [],
   chapterTitle,
   currentChapter,
   totalChapters,
@@ -28,14 +30,17 @@ export default function ReaderContent({
 
   // Old pixel-based scroll logic removed. New virtualizer index logic placed below.
 
-  const paragraphsToRender = chapterParagraphs.length > 0
-    ? chapterParagraphs
-    : chapterText
+  const blocksToRender = chapterBlocks.length > 0
+    ? chapterBlocks
+    : chapterParagraphs.length > 0
+      ? chapterParagraphs.map((paragraph) => ({ type: 'paragraph', ...paragraph }))
+      : chapterText
       ? chapterText
           .split(/\n{2,}/)
           .map((p) => p.replace(/\n/g, ' ').replace(/\s{2,}/g, ' ').trim())
           .filter(Boolean)
           .map((text, i) => ({
+            type: 'paragraph',
             para_index: i,
             para_hash: `fallback_${currentChapter}_${i}`,
             text
@@ -43,9 +48,14 @@ export default function ReaderContent({
       : []
 
   const virtualizer = useVirtualizer({
-    count: paragraphsToRender.length,
+    count: blocksToRender.length,
     getScrollElement: () => containerRef.current,
-    estimateSize: () => 150, // Estimate 150px height per paragraph
+    estimateSize: (index) => {
+      const block = blocksToRender[index]
+      if (block.type === 'paragraph') return 150
+      const ratio = block.height / block.width
+      return Math.min(700, Math.max(160, 720 * ratio)) + 48
+    },
     overscan: 5,
   })
 
@@ -131,10 +141,7 @@ export default function ReaderContent({
           
           <div className={styles.chapterText} style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }}>
             {virtualizer.getVirtualItems().map((virtualItem) => {
-              const para = paragraphsToRender[virtualItem.index]
-              const paraHash = para.para_hash
-              const ann = annotationMap[paraHash]
-              const vis = visualMap[paraHash] || visualMap[virtualItem.index]
+              const block = blocksToRender[virtualItem.index]
 
               return (
                 <div
@@ -149,15 +156,19 @@ export default function ReaderContent({
                     transform: `translateY(${virtualItem.start}px)`,
                   }}
                 >
-                  <AnnotatedParagraph
-                    paraHash={paraHash}
-                    bookId={bookId}
-                    chapterId={currentChapter}
-                    annotation={ann}
-                    onAnnotationSaved={refreshAnnotations}
-                  >
-                    <p>{applyHighlights(para.text, highlights)}</p>
-                  </AnnotatedParagraph>
+                  {block.type === 'paragraph' ? (
+                    <AnnotatedParagraph
+                      paraHash={block.para_hash}
+                      bookId={bookId}
+                      chapterId={currentChapter}
+                      annotation={annotationMap[block.para_hash]}
+                      onAnnotationSaved={refreshAnnotations}
+                    >
+                      <p>{applyHighlights(block.text, highlights)}</p>
+                    </AnnotatedParagraph>
+                  ) : (
+                    <PdfMediaBlock block={block} />
+                  )}
                   
                   {/* ⏸️ Scene Visualizer paused — inline images disabled.
                   {vis && (
