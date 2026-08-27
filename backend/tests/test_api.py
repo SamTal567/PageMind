@@ -366,6 +366,39 @@ def test_upload_survives_media_extraction_failure(client, monkeypatch, media_sto
     assert response.json()["chapters_count"] >= 1
 
 
+def test_upload_finalization_failure_keeps_text_upload(monkeypatch, media_storage):
+    """A staged-media move failure must not reject a valid text-only upload."""
+    def fake_extract_chapters(_pdf_path, media_output_dir):
+        staged_file = write_png(Path(media_output_dir) / "upload-media.png")
+        return [{
+            "number": 1,
+            "title": "Chapter 1",
+            "start_page": 1,
+            "text_content": "Upload text survives.",
+            "media": [{
+                **sample_media(source_page=1, temporary_file_path=str(staged_file)),
+            }],
+        }]
+
+    def fail_finalization(*_args, **_kwargs):
+        raise OSError("staged media is unavailable")
+
+    monkeypatch.setattr(main.pdf_parser, "detect_title_author", lambda _path: {"title": "Uploaded", "author": None})
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fake_extract_chapters)
+    monkeypatch.setattr(main, "finalize_book_media", fail_finalization)
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.post(
+            "/books/upload",
+            files={"file": ("book.pdf", b"text-valid.pdf", "application/pdf")},
+        )
+
+        assert response.status_code == 200
+        chapter_response = test_client.get(f"/books/{response.json()['id']}/chapters/1/text")
+        assert chapter_response.status_code == 200
+        assert chapter_response.json()["text_content"] == "Upload text survives."
+
+
 def test_reparse_replaces_media_records_and_files(client, seeded_media_book, monkeypatch):
     """Reparse must replace stale chapter-media rows and their old on-disk files together."""
     def fake_reparse_chapters_with_one_media(_pdf_path, media_output_dir):
@@ -397,6 +430,38 @@ def test_reparse_replaces_media_records_and_files(client, seeded_media_book, mon
     assert len(rows) == 1
     media_dir = Path(main.PDF_MEDIA_DIR) / str(seeded_media_book)
     assert [file.name for file in media_dir.iterdir()] == [f"table-p2-0-{'a' * 8}.png"]
+
+
+def test_reparse_finalization_failure_preserves_current_content(seeded_media_book, monkeypatch):
+    """A failed staged-media finalization must leave the existing chapter and media visible."""
+    def fake_reparse_chapters(_pdf_path, media_output_dir):
+        staged_file = write_png(Path(media_output_dir) / "replacement-media.png")
+        return [{
+            "number": 1,
+            "title": "Replacement Chapter",
+            "start_page": 1,
+            "text_content": "Replacement text",
+            "media": [{
+                **sample_media(source_page=2, temporary_file_path=str(staged_file)),
+            }],
+        }]
+
+    def fail_finalization(*_args, **_kwargs):
+        raise OSError("staged media is unavailable")
+
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fake_reparse_chapters)
+    monkeypatch.setattr(main, "finalize_book_media", fail_finalization)
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.post(f"/admin/reparse/{seeded_media_book}")
+        assert response.status_code == 500
+
+        chapter_response = test_client.get(f"/books/{seeded_media_book}/chapters/1/text")
+        assert chapter_response.status_code == 200
+        assert chapter_response.json()["text_content"] == "First\n\nSecond"
+        assert [block["type"] for block in chapter_response.json()["content_blocks"]] == [
+            "paragraph", "table", "paragraph"
+        ]
 
 
 def test_reparse_keeps_existing_content_when_parsing_fails(client, seeded_media_book, monkeypatch):

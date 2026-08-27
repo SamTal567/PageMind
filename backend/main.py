@@ -7,6 +7,7 @@ import os
 import json
 import hashlib
 import tempfile
+import shutil
 from pathlib import Path
 from contextlib import asynccontextmanager
 from collections import defaultdict
@@ -32,7 +33,7 @@ import gemini
 import rag
 import parser as pdf_parser
 import services.image_service as image_service
-from services.pdf_media_service import finalize_book_media, remove_book_media
+from services.pdf_media_service import book_media_dir, finalize_book_media, remove_book_media
 from ai_provider.registry import get_provider, set_provider, get_config as get_ai_config, get_provider_info
 
 from models import (
@@ -126,6 +127,24 @@ def build_content_blocks(paragraphs: list[dict], media: list[dict], request: Req
     return blocks
 
 
+def replace_book_media_from_staging(staging_root: Path, book_id: int, temp_root: Path) -> None:
+    """Replace one validated media directory after its staged files are ready."""
+    media_root = Path(PDF_MEDIA_DIR)
+    current_dir = book_media_dir(media_root, book_id)
+    staged_dir = book_media_dir(staging_root, book_id)
+    backup_dir = temp_root / "previous-media"
+    try:
+        if current_dir.exists():
+            shutil.move(str(current_dir), str(backup_dir))
+        if staged_dir.exists():
+            shutil.move(str(staged_dir), str(current_dir))
+    except OSError:
+        remove_book_media(media_root, book_id)
+        if backup_dir.exists():
+            shutil.move(str(backup_dir), str(current_dir))
+        raise
+
+
 def build_upload_book_path(filename: str) -> Path:
     """Return a server-generated PDF path, never a client-controlled path."""
     return Path(BOOKS_DIR).resolve() / f"{uuid4().hex}.pdf"
@@ -178,11 +197,15 @@ async def upload_book(background_tasks: BackgroundTasks, file: UploadFile = File
             if paras:
                 await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
 
-        for chapter_id, media in finalize_book_media(
-            Path(PDF_MEDIA_DIR), book_id, chapter_rows, chapters, Path(temp_dir)
-        ):
-            if media:
-                await database.insert_chapter_media(db, book_id, chapter_id, media)
+        try:
+            for chapter_id, media in finalize_book_media(
+                Path(PDF_MEDIA_DIR), book_id, chapter_rows, chapters, Path(temp_dir)
+            ):
+                if media:
+                    await database.insert_chapter_media(db, book_id, chapter_id, media)
+        except Exception:
+            log.exception("PDF media finalization failed for uploaded book %s", book_id)
+            remove_book_media(Path(PDF_MEDIA_DIR), book_id)
 
     # Auto-index paragraphs in background for RAG vector search
     background_tasks.add_task(rag.auto_index_book_background, book_id)
@@ -313,22 +336,35 @@ async def reparse_book(book_id: int, db=Depends(get_db)):
         if not chapters:
             raise HTTPException(status_code=400, detail="Failed to parse text from the book document")
 
+        parsed_paragraphs = [pdf_parser.extract_paragraphs(chapter["text_content"]) for chapter in chapters]
+        staging_root = Path(temp_dir) / "finalized-media"
+        try:
+            staged_media = finalize_book_media(
+                staging_root,
+                book_id,
+                [{"id": index} for index in range(len(chapters))],
+                chapters,
+                Path(temp_dir),
+            )
+            replace_book_media_from_staging(staging_root, book_id, Path(temp_dir))
+        except Exception as exc:
+            log.exception("PDF media finalization failed while reparsing book %s", book_id)
+            raise HTTPException(status_code=500, detail="Failed to finalize extracted media") from exc
+
         await database.delete_chapters(db, book_id)
-        remove_book_media(Path(PDF_MEDIA_DIR), book_id)
         await database.insert_chapters(db, book_id, chapters)
 
-        # Rebuild paragraph chunks
         chapter_rows = await database.list_chapters(db, book_id)
-        for ch_row, ch_data in zip(chapter_rows, chapters):
-            paras = pdf_parser.extract_paragraphs(ch_data["text_content"])
+        for ch_row, paras in zip(chapter_rows, parsed_paragraphs):
             if paras:
                 await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
 
-        for chapter_id, media in finalize_book_media(
-            Path(PDF_MEDIA_DIR), book_id, chapter_rows, chapters, Path(temp_dir)
-        ):
+        media_dir = book_media_dir(Path(PDF_MEDIA_DIR), book_id)
+        for ch_row, (_, media) in zip(chapter_rows, staged_media):
+            for item in media:
+                item["file_path"] = str(media_dir / Path(item["file_path"]).name)
             if media:
-                await database.insert_chapter_media(db, book_id, chapter_id, media)
+                await database.insert_chapter_media(db, book_id, ch_row["id"], media)
 
     return {"chapters_found": len(chapters)}
 
