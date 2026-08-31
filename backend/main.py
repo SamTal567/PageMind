@@ -1,6 +1,19 @@
 """
-PageMind — FastAPI application.
-All routes are defined here. Startup event initialises the SQLite database.
+PageMind — FastAPI Application Core & REST API Routes.
+
+This module serves as the primary entry point for the backend server:
+  1. **Lifecycle & Setup**: Initializes async SQLite (`aiosqlite`) and creates storage directories.
+  2. **Static Asset Mounting**: Serves generated FLUX images (`/storage/images`) and uploaded PDFs (`/pdf`, `/files`).
+  3. **Dependency Injection**: `get_db()` yields thread-safe async SQLite connections.
+  4. **Domain Route Handlers**:
+     - **Books & Library**: PDF upload, cascade parsing, metadata retrieval, background RAG indexing.
+     - **Chapters**: Formatted text extraction and paragraph retrieval.
+     - **AI Scene Visualizer**: On-demand and chapter auto-visualization using multi-engine fallback.
+     - **Word Deck & FSRS**: AI vocabulary context extraction & Free Spaced Repetition Scheduler.
+     - **Linguistic Quiz & Slang Scanner**: 5-archetype quiz generation and cultural idiom discovery.
+     - **RAG Chatbot**: Multi-turn reading assistant grounded with vector similarity book excerpts.
+     - **Reader Annotations & Gallery Wiki**: Highlights, margin notes, bookmarks, character wiki cards.
+     - **AI Configuration**: Runtime model switching and provider status queries.
 """
 from __future__ import annotations
 import os
@@ -19,6 +32,7 @@ import logging
 
 log = logging.getLogger(__name__)
 
+# Load environment configuration (.env in project root)
 dotenv_path = Path(__file__).resolve().parent.parent / ".env"
 if dotenv_path.exists():
     load_dotenv(dotenv_path)
@@ -54,9 +68,17 @@ BOOKS_DIR = f"{STORAGE_PATH}/books"
 IMAGES_DIR = f"{STORAGE_PATH}/images"
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. Application Lifespan & Initialization
+# ─────────────────────────────────────────────────────────────────────────────
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """
+    FastAPI Lifespan Manager:
+      - Runs database schema creation & `sqlite-vec` initialization on startup.
+      - Ensures storage directories for books and images exist on disk.
+    """
     await database.init_db()
     Path(BOOKS_DIR).mkdir(parents=True, exist_ok=True)
     Path(IMAGES_DIR).mkdir(parents=True, exist_ok=True)
@@ -67,10 +89,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="PageMind API",
     version="0.1.0",
-    description="Backend for the PageMind AI reading companion",
+    description="Backend API for the PageMind AI reading companion",
     lifespan=lifespan,
 )
 
+# Enable CORS for frontend development servers
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -79,17 +102,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Serve generated images as static files
+# Mount local filesystem static directories
 app.mount("/images", StaticFiles(directory=IMAGES_DIR, check_dir=False), name="images")
 app.mount("/storage/images", StaticFiles(directory=IMAGES_DIR, check_dir=False), name="storage_images")
-
-
-# Serve PDF files for the native canvas reader
 app.mount("/files", StaticFiles(directory=BOOKS_DIR, check_dir=False), name="files")
 app.mount("/pdf", StaticFiles(directory=BOOKS_DIR, check_dir=False), name="books_pdf")
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 2. Database Dependency
+# ─────────────────────────────────────────────────────────────────────────────
+
 async def get_db():
+    """
+    FastAPI async dependency yielding a configured SQLite connection with WAL & vector extensions.
+    Ensures connection is cleanly closed upon request completion.
+    """
     db = await database.get_db()
     try:
         yield db
@@ -98,37 +126,42 @@ async def get_db():
 
 
 def build_upload_book_path(filename: str) -> Path:
-    """Return a server-generated PDF path, never a client-controlled path."""
+    """
+    Generate a secure, randomized server-controlled path for uploaded PDFs
+    to prevent path traversal vulnerabilities.
+    """
     return Path(BOOKS_DIR).resolve() / f"{uuid4().hex}.pdf"
 
 
-# ─── Books ────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 3. Books & Library Endpoints
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/books/upload", response_model=BookUploadResponse, tags=["books"])
 async def upload_book(background_tasks: BackgroundTasks, file: UploadFile = File(...), db=Depends(get_db)):
     """
-    Upload a PDF, extract text chapter-by-chapter with PyMuPDF,
-    detect chapter structure, persist everything to SQLite.
-    Triggers background RAG indexing.
-    Returns the new book record with chapter count.
+    Upload a book PDF:
+      1. Validates and writes file safely to disk.
+      2. Executes 3-Tier PDF cascade parsing to detect title, author, and chapters.
+      3. Chunks chapters into paragraphs with deterministic SHA-256 hashes.
+      4. Dispatches background task to compute vector embeddings in SQLite (`docs_vec`).
     """
     filename = file.filename or ""
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are accepted")
 
     content = await file.read()
-    # Save PDF to disk
-    file_path = build_upload_book_path(filename)
+    file_path = str(build_upload_book_path(filename))
     with open(file_path, "wb") as f:
         f.write(content)
 
-    # Extract metadata + chapters
+    # Extract metadata and chapter structure via PyMuPDF
     meta = pdf_parser.detect_title_author(file_path)
     chapters = pdf_parser.extract_chapters(file_path)
 
     if not chapters:
-        import os
-        os.remove(file_path)
+        if os.path.exists(file_path):
+            os.remove(file_path)
         raise HTTPException(
             status_code=400,
             detail="Failed to parse text from the uploaded document. The file may be empty or encrypted."
@@ -142,14 +175,14 @@ async def upload_book(background_tasks: BackgroundTasks, file: UploadFile = File
     )
     await database.insert_chapters(db, book_id, chapters)
 
-    # Extract and store paragraph chunks with hashes for each chapter
+    # Extract and persist paragraph chunks with hashes
     chapter_rows = await database.list_chapters(db, book_id)
     for ch_row, ch_data in zip(chapter_rows, chapters):
         paras = pdf_parser.extract_paragraphs(ch_data["text_content"])
         if paras:
             await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
 
-    # Auto-index paragraphs in background for RAG vector search
+    # Trigger async background RAG vector embedding indexing
     background_tasks.add_task(rag.auto_index_book_background, book_id)
 
     return {
@@ -163,13 +196,13 @@ async def upload_book(background_tasks: BackgroundTasks, file: UploadFile = File
 
 @app.get("/books", response_model=List[BookRecord], tags=["books"])
 async def list_books(db=Depends(get_db)):
-    """Return all books in the library."""
+    """Return all books in the user library ordered newest first."""
     return await database.list_books(db)
 
 
 @app.get("/books/{book_id}", response_model=BookRecord, tags=["books"])
 async def get_book(book_id: int, db=Depends(get_db)):
-    """Return a single book by ID."""
+    """Return metadata for a single book by ID."""
     book = await database.get_book(db, book_id)
     if not book:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -178,7 +211,7 @@ async def get_book(book_id: int, db=Depends(get_db)):
 
 @app.patch("/books/{book_id}", response_model=BookRecord, tags=["books"])
 async def update_book(book_id: int, req: BookUpdate, db=Depends(get_db)):
-    """Update book metadata (title, author)."""
+    """Update editable book metadata (title, author)."""
     book = await database.get_book(db, book_id)
     if not book:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -189,7 +222,7 @@ async def update_book(book_id: int, req: BookUpdate, db=Depends(get_db)):
 
 @app.delete("/books/{book_id}", tags=["books"])
 async def delete_book(book_id: int, db=Depends(get_db)):
-    """Delete a book and all its related resources."""
+    """Delete a book, its files on disk, vector embeddings, and all child data."""
     book = await database.get_book(db, book_id)
     if not book:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -198,16 +231,23 @@ async def delete_book(book_id: int, db=Depends(get_db)):
     return {"ok": True, "message": "Book deleted successfully"}
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. Chapters & Reading Content
+# ─────────────────────────────────────────────────────────────────────────────
+
 @app.get("/books/{book_id}/chapters", response_model=List[ChapterRecord], tags=["chapters"])
 async def list_chapters(book_id: int, db=Depends(get_db)):
-    """List all chapters for a book with titles and word counts."""
+    """List all chapter summaries for a book with titles and word counts."""
     return await database.list_chapters(db, book_id)
 
 
 @app.get("/books/{book_id}/chapters/{chapter_num}/text",
          response_model=ChapterTextResponse, tags=["chapters"])
 async def get_chapter_text(book_id: int, chapter_num: int, db=Depends(get_db)):
-    """Get full chapter text for AI processing."""
+    """
+    Return full text content and paragraph-level hash records for a chapter.
+    Used by the frontend reading canvas to render interactive paragraphs.
+    """
     chapter = await database.get_chapter_text(db, book_id, chapter_num)
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found")
@@ -231,11 +271,9 @@ async def get_chapter_text(book_id: int, chapter_num: int, db=Depends(get_db)):
     }
 
 
-
-
 @app.get("/books/{book_id}/metadata", response_model=BookMetadataResponse, tags=["books"])
 async def get_book_metadata(book_id: int, db=Depends(get_db)):
-    """Fetch cover image and description from Google Books API."""
+    """Fetch external cover image and synopsis from the public Google Books API."""
     import httpx
     book = await database.get_book(db, book_id)
     if not book:
@@ -260,11 +298,9 @@ async def get_book_metadata(book_id: int, db=Depends(get_db)):
     }
 
 
-# ─── Admin ───────────────────────────────────────────────────────────────────
-
 @app.post("/admin/reparse/{book_id}", tags=["admin"])
 async def reparse_book(book_id: int, db=Depends(get_db)):
-    """Re-run chapter extraction on an existing book's PDF."""
+    """Re-run the PDF parsing engine on an existing book to refresh chapter boundaries."""
     book = await database.get_book(db, book_id)
     if not book:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -272,7 +308,6 @@ async def reparse_book(book_id: int, db=Depends(get_db)):
     await database.delete_chapters(db, book_id)
     await database.insert_chapters(db, book_id, chapters)
 
-    # Rebuild paragraph chunks
     chapter_rows = await database.list_chapters(db, book_id)
     for ch_row, ch_data in zip(chapter_rows, chapters):
         paras = pdf_parser.extract_paragraphs(ch_data["text_content"])
@@ -282,36 +317,13 @@ async def reparse_book(book_id: int, db=Depends(get_db)):
     return {"chapters_found": len(chapters)}
 
 
-# ─── AI Settings ─────────────────────────────────────────────────────────────
-
-@app.get("/settings/ai", tags=["settings"])
-async def get_ai_settings():
-    """Return current AI provider configuration."""
-    cfg = get_ai_config()
-    # Mask API key for security
-    safe = cfg.copy()
-    if safe.get("api_key"):
-        safe["api_key"] = safe["api_key"][:4] + "..." + safe["api_key"][-4:] if len(safe.get("api_key", "")) > 8 else "***"
-    return safe
-
-
-@app.post("/settings/ai", tags=["settings"])
-async def update_ai_settings(config: dict):
-    """
-    Switch AI provider at runtime.
-    Body: {"provider": "gemini|openai|openrouter|ollama|custom",
-           "api_key": "...", "text_model": "...", "base_url": "...",
-           "image_model": "...", "embedding_model": "..."}
-    """
-    set_provider(config)
-    return {"ok": True, "provider": config.get("provider")}
-
-
-# ─── Highlights ──────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. Highlights, Bookmarks & Margin Annotations
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/books/{book_id}/highlights", tags=["highlights"])
 async def save_highlight(book_id: int, req: HighlightCreate, db=Depends(get_db)):
-    """Save a text highlight (yellow=quote, green=word, pink=visualize)."""
+    """Create a new color-coded text highlight (yellow=quote, green=word, pink=scene)."""
     chapter_row_id = await database.resolve_chapter_id(db, book_id, req.chapter_id)
     highlight_id = await database.insert_highlight(
         db, book_id, chapter_row_id, req.para_hash, req.color, req.selected_text, req.note
@@ -334,12 +346,9 @@ async def delete_highlight(book_id: int, highlight_id: int, db=Depends(get_db)):
     return {"ok": True, "message": "Highlight deleted"}
 
 
-
-# ─── Bookmarks ──────────────────────────────────────────────────────────────
-
 @app.post("/books/{book_id}/bookmarks", tags=["bookmarks"])
 async def create_bookmark(book_id: int, req: BookmarkCreate, db=Depends(get_db)):
-    """Add a bookmark at a chapter + page."""
+    """Save a reading position bookmark at a specific chapter and page."""
     bm_id = await database.insert_bookmark(
         db, book_id, req.chapter_num, req.page_number, req.label
     )
@@ -361,16 +370,14 @@ async def delete_bookmark(book_id: int, bookmark_id: int, db=Depends(get_db)):
 
 @app.get("/books/{book_id}/bookmarks/check", tags=["bookmarks"])
 async def check_bookmark(book_id: int, chapter: int, page: int = 0, db=Depends(get_db)):
-    """Check if a bookmark exists for a chapter + page."""
+    """Check if a bookmark exists for a chapter + page combination."""
     bm = await database.get_bookmark(db, book_id, chapter, page)
     return {"bookmarked": bm is not None, "bookmark": bm}
 
 
-# ─── Annotations ─────────────────────────────────────────────────────────────
-
 @app.post("/books/{book_id}/annotations", tags=["annotations"])
 async def create_annotation(book_id: int, req: AnnotationCreate, db=Depends(get_db)):
-    """Save a note and/or emoji reactions on a paragraph."""
+    """Save a margin note and/or emoji reaction anchored to a paragraph hash."""
     chapter_row_id = await database.resolve_chapter_id(db, book_id, req.chapter_id)
     ann_id = await database.insert_annotation(
         db, book_id, req.para_hash, chapter_row_id or req.chapter_id,
@@ -381,7 +388,7 @@ async def create_annotation(book_id: int, req: AnnotationCreate, db=Depends(get_
 
 @app.get("/books/{book_id}/annotations", tags=["annotations"])
 async def list_annotations(book_id: int, db=Depends(get_db)):
-    """Return all annotations for a book with paragraph text and chapter info."""
+    """Return all paragraph annotations for a book."""
     return await database.list_annotations(db, book_id)
 
 
@@ -401,16 +408,15 @@ async def delete_annotation_by_hash(book_id: int, para_hash: str, db=Depends(get
     return {"ok": True, "para_hash": para_hash, "deleted": deleted}
 
 
-# ─── Visualizer ───────────────────────────────────────────────────────────────
-
-# ─── Visualizer & Auto Scene Generator ───────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 6. AI Scene Visualizer
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/visualize", response_model=VisualizeResponse, tags=["visualizer"])
 async def visualize_scene(req: VisualizeRequest, db=Depends(get_db)):
     """
-    Generate or retrieve a FLUX image visualization for a passage.
-    Synthesizes context (passage + adjacent paragraphs + RAG vector search),
-    generates a dense FLUX prompt via gpt-4o-mini, renders FLUX image, and caches in SQLite.
+    Generate or retrieve an AI image visualization for a passage.
+    Synthesizes context via LLM Art Director, executes image rendering, and caches in SQLite.
     """
     try:
         res = await image_service.visualize_passage(
@@ -431,15 +437,14 @@ async def visualize_scene(req: VisualizeRequest, db=Depends(get_db)):
 @app.post("/books/{book_id}/chapters/{chapter_num}/suggest-visuals", tags=["visualizer"])
 async def auto_visualize_chapter(book_id: int, chapter_num: int, db=Depends(get_db)):
     """
-    Automatically scan a chapter when user moves to it, pick top 1-2 visual scenes,
-    generate FLUX artwork, and cache results in SQLite.
+    Scan a chapter when reader navigates to it, automatically pick top 1-2 scene moments,
+    generate visuals, and cache them in SQLite.
     """
     try:
         visuals = await image_service.auto_visualize_chapter(db, book_id, chapter_num)
         return {"images": visuals}
     except Exception as e:
         log.error("Failed auto chapter visualization: %s", e)
-        # Return empty images list on error so reading experience is non-blocking
         return {"images": []}
 
 
@@ -450,12 +455,16 @@ async def list_chapter_visuals(book_id: int, chapter_num: int, db=Depends(get_db
     return {"images": images}
 
 
-
-# ─── Word Deck ────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 7. Word Deck & Spaced Repetition (FSRS)
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/word/define", response_model=WordCard, tags=["vocabulary"])
 async def define_word(req: WordDefineRequest, db=Depends(get_db)):
-    """Add a word to the deck with AI-generated definition, examples, and POS. Uses ai_cache."""
+    """
+    Look up context-aware definition and part of speech for a word,
+    storing it as a flashcard in the Word Deck. Uses `ai_cache` to prevent duplicate API hits.
+    """
     clean_word = req.word.strip()
     clean_sentence = (req.sentence or "").strip()
     if len(clean_sentence) > 300:
@@ -492,8 +501,7 @@ async def define_word(req: WordDefineRequest, db=Depends(get_db)):
                     "part_of_speech": "noun",
                     "examples": [clean_sentence]
                 }
-        except Exception as e:
-            # Fallback if AI provider fails
+        except Exception:
             data = {
                 "definition": f"Definition for {clean_word}",
                 "part_of_speech": "noun",
@@ -536,14 +544,14 @@ async def define_word(req: WordDefineRequest, db=Depends(get_db)):
 
 @app.patch("/words/{word_id}/fsrs", tags=["vocabulary"])
 async def update_word_fsrs(word_id: int, req: FsrsUpdateRequest, db=Depends(get_db)):
-    """Update FSRS scheduling state for a flashcard after review."""
+    """Update FSRS memory scheduling metrics after a review pass."""
     await database.update_word_fsrs(db, word_id, req.model_dump())
     return {"ok": True, "id": word_id}
 
 
 @app.delete("/words/{word_id}", tags=["vocabulary"])
 async def delete_word(word_id: int, db=Depends(get_db)):
-    """Delete a word card from the deck."""
+    """Delete a word card from the Word Deck."""
     deleted = await database.delete_word_card(db, word_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Word card not found")
@@ -552,27 +560,30 @@ async def delete_word(word_id: int, db=Depends(get_db)):
 
 @app.get("/books/{book_id}/words", response_model=List[WordCard], tags=["vocabulary"])
 async def list_word_cards(book_id: int, db=Depends(get_db)):
-    """Return all word deck cards for a book."""
+    """Return all flashcards in the Word Deck for a book."""
     return await database.list_word_cards(db, book_id)
 
 
-
-# ─── Quiz ─────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 8. Linguistic Quiz Engine
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/quiz/generate", response_model=QuizResponse, tags=["ai"])
 async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
-    """Generate chapter quiz questions using active AI provider (cached in SQLite)."""
+    """
+    Generate a 10-12 question pedagogical quiz across 5 archetypes:
+    (Word Nuance, Real-World Communication, Diction Upgrade, Natural Collocation, Subtext & Rhetoric).
+    Results are cached in SQLite `ai_cache`.
+    """
     cache_key = f"quiz_v2_ch_{req.book_id}_{req.chapter_id}"
     cached = await database.get_ai_cache(db, cache_key)
     if isinstance(cached, dict) and "questions" in cached and len(cached["questions"]) > 0:
         return cached
 
-    # req.chapter_id is the chapter *number* (position), not the DB row ID
     chapter = await database.get_chapter_text(db, req.book_id, req.chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found")
 
-    # Resolve the DB row ID so vocab filtering matches word_deck.chapter_id correctly
     chapter_row_id = await database.resolve_chapter_id(db, req.book_id, req.chapter_id)
     words_raw = await database.list_word_cards(db, req.book_id)
     vocab = [w["word"] for w in words_raw if w["chapter_id"] == chapter_row_id]
@@ -624,7 +635,7 @@ async def generate_quiz(req: QuizGenerateRequest, db=Depends(get_db)):
 
 @app.post("/quiz/submit", tags=["ai"])
 async def submit_quiz(req: QuizSubmitRequest, db=Depends(get_db)):
-    """Record user chapter quiz attempt and score into SQLite quiz_results table."""
+    """Record user chapter quiz score and answer choices in SQLite."""
     chapter_row_id = await database.resolve_chapter_id(db, req.book_id, req.chapter_id)
     result_id = await database.insert_quiz_result(
         db, req.book_id, chapter_row_id or req.chapter_id,
@@ -640,15 +651,15 @@ async def get_chapter_quiz_results(book_id: int, chapter_id: int, db=Depends(get
     return await database.list_quiz_results(db, book_id, chapter_row_id or chapter_id)
 
 
-
-# ─── Slang Scanner ────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 9. Cultural Slang & Idiom Scanner
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/slang/scan", response_model=SlangResponse, tags=["ai"])
 async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
-    """Scan a chapter for slang, idioms, and culturally-loaded phrases (cached in SQLite).
-
-    Note: req.chapter_id is the chapter *number* (position), which is what
-    get_chapter_text() expects. This is consistent with the quiz endpoint.
+    """
+    Scan a chapter for culturally-loaded idioms, slang, and figurative language.
+    Results are cached in SQLite `ai_cache`.
     """
     cache_key = f"slang_v2_ch_{req.book_id}_{req.chapter_id}"
     cached = await database.get_ai_cache(db, cache_key)
@@ -660,7 +671,6 @@ async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Chapter not found")
 
     provider = get_provider()
-    # Scan comprehensive chapter excerpt (up to 14k chars)
     chapter_excerpt = chapter['text_content'][:14000]
     prompt = (
         "You are an expert in literary linguistics, idioms, cultural slang, and modern communication.\n"
@@ -702,25 +712,26 @@ async def scan_slang(req: SlangScanRequest, db=Depends(get_db)):
         raise HTTPException(status_code=502, detail=f"AI Provider error: {e}")
 
 
-
-# ─── Gallery / Character Wiki ──────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 10. Character & World Wiki Gallery
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.get("/books/{book_id}/gallery", response_model=List[GalleryEntityRecord], tags=["gallery"])
 async def list_gallery(book_id: int, db=Depends(get_db)):
-    """Return all saved character and world wiki entity cards for a book."""
+    """Return all saved character and world wiki cards for a book."""
     return await database.list_gallery_entities(db, book_id)
 
 
 @app.post("/gallery/generate-bio", tags=["gallery"])
 async def generate_bio(req: GalleryBioRequest, db=Depends(get_db)):
-    """Generate a concise AI character background bio from context text."""
+    """Synthesize a concise character background bio from excerpt text."""
     bio = await image_service.generate_entity_bio(req.entity_name, req.context_text)
     return {"entity_name": req.entity_name, "bio": bio}
 
 
 @app.post("/gallery/add", response_model=dict, tags=["gallery"])
 async def add_gallery_entity(req: GalleryAddRequest, db=Depends(get_db)):
-    """Upsert a character or world entity card into gallery."""
+    """Upsert a character or world entity card into the book's Gallery."""
     entity_id = await database.upsert_gallery_entity(
         db,
         book_id=req.book_id,
@@ -735,21 +746,25 @@ async def add_gallery_entity(req: GalleryAddRequest, db=Depends(get_db)):
 
 @app.delete("/gallery/{entity_id}", tags=["gallery"])
 async def delete_gallery_entity(entity_id: int, db=Depends(get_db)):
-    """Delete a character or world entity card from gallery."""
+    """Delete a character or world entity card from the Gallery."""
     ok = await database.delete_gallery_entity(db, entity_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Entity not found")
     return {"ok": True, "id": entity_id}
 
 
-# ─── Chatbot ──────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 11. RAG-Powered Companion Chatbot
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/chat", response_model=ChatResponse, tags=["ai"])
 async def chat(req: ChatRequest, db=Depends(get_db)):
     """
-    RAG-powered Reading Companion Chatbot.
-    Retrieves top semantically matching paragraph chunks via sqlite-vec,
-    packages full book context, and queries active AI provider (gpt-4o-mini).
+    RAG-grounded Reading Companion Chatbot:
+      1. Performs vector search across `docs_vec` via `sqlite-vec` for semantically relevant passages.
+      2. Anchors system context with active chapter opening excerpts.
+      3. Injects conversation thread history into LLM prompt.
+      4. Saves user query and assistant response in SQLite `chat_history`.
     """
     book = await database.get_book(db, req.book_id)
     if not book:
@@ -760,7 +775,7 @@ async def chat(req: ChatRequest, db=Depends(get_db)):
     chapter = await database.get_chapter_text(db, req.book_id, chapter_num)
     chapter_title = chapter.get("title", f"Chapter {chapter_num}") if chapter else f"Chapter {chapter_num}"
 
-    # Perform lightweight RAG vector search
+    # Semantic vector retrieval
     retrieved_chunks = await rag.search_vector_chunks(db, req.book_id, req.message, limit=4)
     context_str = ""
     if retrieved_chunks:
@@ -769,7 +784,6 @@ async def chat(req: ChatRequest, db=Depends(get_db)):
 
     chapter_anchor = ""
     if chapter and chapter.get("text_content"):
-        # Anchor with active chapter excerpt
         chapter_anchor = f"\n\nCURRENT CHAPTER ({chapter_title}) OPENING CONTEXT:\n{chapter['text_content'][:2500]}"
 
     system_prompt = (
@@ -785,14 +799,12 @@ async def chat(req: ChatRequest, db=Depends(get_db)):
         "- Do not spoil major unread plot points unless explicitly asked."
     )
 
-    # Format conversation history for provider
     messages = [
         {"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]}
         for m in history
     ]
     messages.append({"role": "user", "content": req.message})
 
-    # Save user message to database
     await database.insert_chat_message(db, req.book_id, req.session_id, "user", req.message)
 
     provider = get_provider()
@@ -802,36 +814,36 @@ async def chat(req: ChatRequest, db=Depends(get_db)):
         log.error("Chatbot provider error: %s", e)
         raise HTTPException(status_code=502, detail=f"AI Provider error: {e}")
 
-    # Save assistant response to database
     await database.insert_chat_message(db, req.book_id, req.session_id, "assistant", reply)
     return {"role": "assistant", "content": reply}
 
 
 @app.get("/books/{book_id}/chat/{session_id}", tags=["ai"])
 async def get_chat_history(book_id: int, session_id: str, db=Depends(get_db)):
-    """Retrieve chat history for a session."""
+    """Retrieve chronological chat history for a session."""
     return await database.get_chat_history(db, book_id, session_id)
 
 
 @app.delete("/books/{book_id}/chat/{session_id}", tags=["ai"])
 async def delete_chat_session(book_id: int, session_id: str, db=Depends(get_db)):
-    """Clear and delete chat history for a session."""
+    """Delete all chat history messages for a specific session."""
     deleted = await database.delete_chat_history(db, book_id, session_id)
     return {"ok": True, "deleted": deleted}
 
 
-
-# ─── AI Settings ─────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 12. AI Provider Settings & Health
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.get("/settings/ai", response_model=AISettingsResponse, tags=["settings"])
 async def get_ai_settings():
-    """Retrieve active AI provider configuration."""
+    """Retrieve active AI provider status with secret keys safely masked."""
     return get_provider_info()
 
 
 @app.post("/settings/ai", response_model=AISettingsResponse, tags=["settings"])
 async def update_ai_settings(req: AISettingsRequest):
-    """Switch or update active AI provider configuration."""
+    """Dynamically switch or update the active AI provider configuration at runtime."""
     cfg = req.model_dump(exclude_none=True)
     try:
         set_provider(cfg)
@@ -841,9 +853,7 @@ async def update_ai_settings(req: AISettingsRequest):
         raise HTTPException(status_code=400, detail=f"Invalid AI configuration: {e}")
 
 
-# ─── Health ───────────────────────────────────────────────────────────────────
-
 @app.get("/health", tags=["system"])
 async def health():
-    """Quick health check."""
+    """System health check endpoint."""
     return {"status": "ok", "service": "pagemind-api"}

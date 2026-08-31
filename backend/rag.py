@@ -1,3 +1,15 @@
+"""
+PageMind — Vector Embeddings & RAG Semantic Search Pipeline.
+
+This module handles:
+  1. **Dimension Normalization**: Vector scaling & zero-padding to 1536 dimensions
+     (aligning with `sqlite-vec` virtual table schema).
+  2. **Paced Background Indexing**: Asynchronously computing embeddings for unindexed paragraphs
+     in batches of 8 with backoff throttles to respect API rate limits (HTTP 429).
+  3. **Hybrid Search**: Fast KNN vector similarity search (`docs_vec MATCH ? AND k = ?`) with
+     an automated multi-keyword fallback if vector indexes are missing or unpopulated.
+"""
+from __future__ import annotations
 import asyncio
 import json
 import logging
@@ -12,19 +24,25 @@ log = logging.getLogger(__name__)
 
 def _normalize_embedding_dim(vec: List[float], target_dim: int = 1536) -> List[float]:
     """
-    Ensure vector matches required target dimension (1536 for sqlite-vec docs_vec schema).
-    Applies L2-norm scaling so distances remain geometrically consistent when zero-padding.
+    Normalize vector length and align dimensions to the target size required by `docs_vec`.
+
+    Steps:
+      1. Applies L2-norm scaling: each element divided by sqrt(sum(x^2)) so euclidean distance
+         accurately models cosine similarity.
+      2. Zero-pads if vector dimension is smaller than `target_dim` (e.g. 768 -> 1536).
+      3. Truncates if vector dimension exceeds `target_dim` (e.g. 3072 -> 1536).
     """
     if not vec:
         return [0.0] * target_dim
 
-    # L2 normalize first
+    # Step 1: Compute L2 Euclidean norm
     norm = sum(x * x for x in vec) ** 0.5
     if norm > 0:
         scaled = [x / norm for x in vec]
     else:
         scaled = list(vec)
 
+    # Step 2: Dimension alignment
     if len(scaled) == target_dim:
         return scaled
     elif len(scaled) < target_dim:
@@ -36,7 +54,15 @@ def _normalize_embedding_dim(vec: List[float], target_dim: int = 1536) -> List[f
 async def index_book_paragraphs(db: aiosqlite.Connection, book_id: int, batch_size: int = 8) -> int:
     """
     Generate embeddings for all unindexed paragraphs of a book in paced concurrent batches,
-    normalizing vector dimensions and storing in docs_vec virtual table.
+    normalizing vector dimensions and storing them in the `docs_vec` virtual table.
+
+    Args:
+        db: Active SQLite connection.
+        book_id: Primary key of the book.
+        batch_size: Number of paragraphs embedded concurrently per iteration (default 8).
+
+    Returns:
+        int: Total count of newly indexed paragraphs.
     """
     cur = await db.execute(
         """SELECT p.para_hash, p.text 
@@ -66,11 +92,12 @@ async def index_book_paragraphs(db: aiosqlite.Connection, book_id: int, batch_si
                     return (para_hash, norm_vec)
                 except Exception as e:
                     if attempt == 0:
-                        await asyncio.sleep(1.0)  # brief backoff on rate limit
+                        await asyncio.sleep(1.0)  # Brief backoff on rate limit
                     else:
                         log.warning("Failed to embed paragraph %s: %s", para_hash, e)
             return None
 
+        # Execute batch concurrently
         results = await asyncio.gather(*[_embed_one(r) for r in batch])
 
         for res in results:
@@ -95,9 +122,11 @@ async def index_book_paragraphs(db: aiosqlite.Connection, book_id: int, batch_si
     return indexed_count
 
 
-
 async def auto_index_book_background(book_id: int):
-    """Background task to auto-index a newly uploaded book without blocking client."""
+    """
+    Background worker task triggered immediately after book upload to generate
+    vector embeddings without blocking the client HTTP response.
+    """
     try:
         db = await database.get_db()
         try:
@@ -110,8 +139,13 @@ async def auto_index_book_background(book_id: int):
 
 async def search_vector_chunks(db: aiosqlite.Connection, book_id: int, query: str, limit: int = 5) -> List[dict]:
     """
-    Perform semantic vector similarity search across indexed book paragraphs using sqlite-vec.
-    Returns list of dicts with keys: para_hash, text, distance.
+    Perform semantic vector similarity search across indexed book paragraphs using `sqlite-vec`.
+
+    If vector search fails or yields no matches, automatically falls back to multi-keyword
+    substring searching across the book's paragraph table.
+
+    Returns:
+        List of dicts: `[{'para_hash': '...', 'text': '...', 'distance': 0.12}]`
     """
     if not query.strip():
         return []
@@ -126,7 +160,7 @@ async def search_vector_chunks(db: aiosqlite.Connection, book_id: int, query: st
         return []
 
     try:
-        # sqlite-vec KNN search (requires k = ? constraint)
+        # sqlite-vec KNN search (requires MATCH ? AND k = ? constraints)
         cur = await db.execute(
             """SELECT v.para_hash, v.distance, p.text
                FROM docs_vec v
@@ -139,12 +173,11 @@ async def search_vector_chunks(db: aiosqlite.Connection, book_id: int, query: st
         if rows:
             return [dict(r) for r in rows]
 
-        # If no vector matches found (e.g. unindexed), trigger keyword search fallback
         raise ValueError("No vector results found")
 
     except Exception as e:
         log.warning("Vector similarity search fallback to keyword text search: %s", e)
-        # Fallback: multi-keyword LIKE search using up to 5 significant words from the query
+        # Fallback: multi-keyword LIKE search using up to 5 significant words
         words = [w.strip(".,!?\"'") for w in query.split() if len(w) > 3][:5]
         if not words:
             words = [query[:20]]
@@ -156,4 +189,3 @@ async def search_vector_chunks(db: aiosqlite.Connection, book_id: int, query: st
         )
         rows = await cur.fetchall()
         return [{"para_hash": r["para_hash"], "text": r["text"], "distance": 0.5} for r in rows]
-

@@ -1,9 +1,12 @@
 """
-PageMind — Gemini AI Provider Adapter.
+PageMind — Google Gemini AI Provider Adapter.
 
-Uses google-genai SDK for:
-  Text: gemini-2.0-flash
-  Image: gemini-2.0-flash-preview-image-generation (native image gen)
+Implements `BaseAIProvider` using the official `google-genai` Python SDK (v1+).
+Features:
+  - Text & Reasoning: `gemini-2.0-flash`
+  - Structured JSON Output: `response_mime_type="application/json"` with robust markdown fence & boundary stripping.
+  - Native Image Generation: `gemini-2.0-flash-preview-image-generation`
+  - Text Embeddings: `text-embedding-004`
 """
 from __future__ import annotations
 import base64
@@ -22,18 +25,23 @@ log = logging.getLogger(__name__)
 
 
 def _extract_json(raw: str) -> dict | list:
-    """Robustly extract JSON from Gemini's response, handling markdown fences, preambles, and commentary."""
+    """
+    Robust multi-stage JSON extractor:
+      1. Direct JSON decode.
+      2. Markdown code fence extraction (```json ... ```).
+      3. Outermost brace/bracket boundary extraction ({...} or [...]).
+    """
     if not raw or not raw.strip():
         raise ValueError("Empty response from Gemini")
     text = raw.strip()
 
-    # 1. Try direct parse first
+    # Attempt 1: Direct parse
     try:
         return json.loads(text)
     except json.JSONDecodeError:
         pass
 
-    # 2. Try markdown fence extraction
+    # Attempt 2: Extract from markdown code fences
     code_block = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
     if code_block:
         try:
@@ -41,7 +49,7 @@ def _extract_json(raw: str) -> dict | list:
         except json.JSONDecodeError:
             pass
 
-    # 3. Find outermost JSON object {...} or array [...]
+    # Attempt 3: Find outermost JSON boundaries
     first_brace = text.find("{")
     last_brace = text.rfind("}")
     first_bracket = text.find("[")
@@ -62,8 +70,11 @@ def _extract_json(raw: str) -> dict | list:
     raise ValueError(f"Could not parse valid JSON from Gemini response: {text[:200]}")
 
 
-
 class GeminiProvider(BaseAIProvider):
+    """
+    Adapter integrating the Google GenAI SDK into the PageMind provider interface.
+    """
+
     def __init__(self, api_key: str | None = None,
                  text_model: str = "gemini-2.0-flash",
                  image_model: str = "gemini-2.0-flash-preview-image-generation"):
@@ -73,6 +84,7 @@ class GeminiProvider(BaseAIProvider):
         self._image_model = image_model
 
     async def generate_text(self, prompt: str, system: str = "") -> str:
+        """Generate text completion via Gemini."""
         config = genai_types.GenerateContentConfig(system_instruction=system) if system else None
         response = await self._client.aio.models.generate_content(
             model=self._text_model, contents=prompt, config=config,
@@ -82,6 +94,7 @@ class GeminiProvider(BaseAIProvider):
         return response.text.strip()
 
     async def generate_json(self, prompt: str, system: str = "") -> dict | list:
+        """Generate structured JSON with safety thresholds configured."""
         config = genai_types.GenerateContentConfig(
             system_instruction=system if system else None,
             response_mime_type="application/json",
@@ -105,6 +118,7 @@ class GeminiProvider(BaseAIProvider):
         return _extract_json(text)
 
     async def generate_image(self, prompt: str, output_path: str) -> str:
+        """Generate image using Gemini's native image generation capability."""
         try:
             response = await self._client.aio.models.generate_content(
                 model=self._image_model,
@@ -137,7 +151,7 @@ class GeminiProvider(BaseAIProvider):
         return output_path
 
     async def generate_embedding(self, text: str) -> list[float]:
-        # Gemini embedding API
+        """Generate text embeddings using Google text-embedding-004."""
         response = await self._client.aio.models.embed_content(
             model="text-embedding-004",
             contents=text,
@@ -145,6 +159,7 @@ class GeminiProvider(BaseAIProvider):
         return list(response.embeddings[0].values)
 
     async def chat(self, messages: list[dict], system: str = "") -> str:
+        """Perform multi-turn conversational chat with history."""
         contents = []
         for m in messages:
             role = "model" if m["role"] == "assistant" else m["role"]
