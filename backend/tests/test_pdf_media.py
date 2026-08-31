@@ -119,6 +119,24 @@ def make_text_pdf(path: Path) -> None:
     doc.save(path)
 
 
+def make_two_page_anchor_pdf(path: Path) -> None:
+    doc = fitz.open()
+    first = doc.new_page(width=612, height=792)
+    first_pix = make_detailed_figure_pixmap()
+    first.insert_image(fitz.Rect(100, 120, 500, 353), pixmap=first_pix)
+
+    second = doc.new_page(width=612, height=792)
+    second.insert_text((72, 100), "First page-owned paragraph.", fontsize=12)
+    second.insert_text((90, 180), "Second page-owned paragraph.", fontsize=12)
+    second_pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 140), False)
+    second_pix.clear_with(0x4A90E2)
+    second.insert_image(fitz.Rect(100, 260, 500, 493), pixmap=second_pix)
+
+    doc.set_toc([[1, "Only Chapter", 1]])
+    doc.save(path)
+    doc.close()
+
+
 def make_table_with_embedded_image_pdf(path: Path) -> None:
     doc = fitz.open()
     page = doc.new_page(width=612, height=792)
@@ -474,6 +492,39 @@ def test_media_after_heading_on_shared_page_uses_new_chapter(tmp_path):
     assert len(chapters) == 2
     assert chapters[0].get("media", []) == []
     assert [item["media_type"] for item in chapters[1]["media"]] == ["image"]
+
+    structured = extract_chapters(
+        str(pdf_path), media_output_dir=tmp_path / "structured-media", structured_text=True
+    )
+    assert [chapter["text_content"] for chapter in structured] == [
+        "The first chapter has its own opening paragraph.",
+        "The second chapter starts before the figure.",
+    ]
+    assert [block["text"] for block in structured[0]["blocks"]] == [
+        "The first chapter has its own opening paragraph."
+    ]
+    assert [block["text"] for block in structured[1]["blocks"]] == [
+        "The second chapter starts before the figure."
+    ]
+    assert all("Chapter 1" not in block["text"] for block in structured[0]["blocks"])
+    assert all("Chapter 2" not in block["text"] for block in structured[1]["blocks"])
+    assert structured[0].get("media", []) == []
+    assert structured[1]["media"][0]["after_para_index"] == 0
+
+
+def test_media_anchors_use_exact_default_and_structured_page_indices(tmp_path):
+    pdf_path = tmp_path / "two-page-anchors.pdf"
+    make_two_page_anchor_pdf(pdf_path)
+
+    legacy = extract_chapters(str(pdf_path), media_output_dir=tmp_path / "legacy-media")
+    structured = extract_chapters(
+        str(pdf_path), media_output_dir=tmp_path / "structured-media", structured_text=True
+    )
+
+    assert [item["after_para_index"] for item in legacy[0]["media"]] == [-1, 1]
+    assert [item["after_para_index"] for item in structured[0]["media"]] == [-1, 1]
+    assert [block["index"] for block in structured[0]["blocks"]] == [0, 1]
+    assert [block["page"] for block in structured[0]["blocks"]] == [2, 2]
 
 
 def test_media_failure_preserves_text_chapters(tmp_path, monkeypatch):

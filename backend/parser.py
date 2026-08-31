@@ -33,6 +33,14 @@ from typing import List, Dict, Any, Tuple
 import fitz  # PyMuPDF
 
 from pdf_media import MediaBudget, extract_page_media
+from structured_content import (
+    LayoutLine,
+    PageFragment,
+    blocks_to_text,
+    extract_chapter_blocks,
+    normalize_layout_text,
+    reindex_blocks,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -228,25 +236,101 @@ def _estimate_global_body_font_size(doc) -> float:
     return max(sizes, key=sizes.get) if sizes else 12.0
 
 
-def _extract_lines(page) -> List[LineTuple]:
-    """Return every text line on a page as (y, x, text, font_size), sorted."""
-    lines: List[LineTuple] = []
+def _extract_layout_lines(page, page_number: int) -> List[LayoutLine]:
+    """Return rich layout lines from one deterministic dict traversal."""
+    lines: List[LayoutLine] = []
+    source_ordinal = 0
     for block in page.get_text("dict", sort=True)["blocks"]:
         if block.get("type") != 0:
             continue
         for line_obj in block.get("lines", []):
-            text = ""
-            size = 0.0
-            for span in line_obj.get("spans", []):
-                text += span["text"]
-                size = max(size, span["size"])
+            spans = line_obj.get("spans", [])
+            text = "".join(span.get("text", "") for span in spans)
             if text.strip():
                 bbox = line_obj["bbox"]
-                y, x = bbox[1], bbox[0]
-                bbox_w = bbox[2] - bbox[0]
-                lines.append((y, x, text.strip(), size, bbox_w))
-    lines.sort(key=lambda t: (t[0], t[1]))
+                nonempty_spans = [span for span in spans if span.get("text", "").strip()]
+                primary_span = max(
+                    nonempty_spans,
+                    key=lambda span: len(span.get("text", "")),
+                    default={},
+                )
+                flags = 0
+                for span in spans:
+                    flags |= int(span.get("flags", 0))
+                lines.append(
+                    LayoutLine(
+                        page=page_number,
+                        y=bbox[1],
+                        x=bbox[0],
+                        width=bbox[2] - bbox[0],
+                        text=text.strip(),
+                        size=max((span.get("size", 0.0) for span in spans), default=0.0),
+                        font=primary_span.get("font", ""),
+                        flags=flags,
+                        source_ordinal=source_ordinal,
+                    )
+                )
+                source_ordinal += 1
+    lines.sort(key=lambda line: (line.y, line.x, line.source_ordinal))
     return lines
+
+
+def _extract_lines(page) -> List[LineTuple]:
+    """Return every text line on a page as legacy layout tuples."""
+    return [
+        (line.y, line.x, line.text, line.size, line.width)
+        for line in _extract_layout_lines(page, 0)
+    ]
+
+
+def _adapt_layout_lines(
+    raw_lines: List[LayoutLine],
+    repaired_lines: List[LineTuple],
+    body_size: float,
+) -> tuple[List[LayoutLine], float]:
+    left_margin, para_indent, use_indent, line_height = _detect_paragraph_style(
+        repaired_lines, body_size
+    )
+    used_ordinals: set[int] = set()
+    adapted: List[LayoutLine] = []
+    prev_y: float | None = None
+    for y, x, raw_text, size, width in repaired_lines:
+        text = _sanitize_text(raw_text).strip()
+        if not text:
+            continue
+        candidates = [
+            line
+            for line in raw_lines
+            if line.source_ordinal not in used_ordinals
+            and abs(line.y - y) < 0.1
+            and abs(line.x - x) < 0.1
+            and (line.text == raw_text or raw_text.endswith(line.text))
+        ]
+        candidate = min(candidates, key=lambda line: line.source_ordinal, default=None)
+        if candidate is not None:
+            used_ordinals.add(candidate.source_ordinal)
+        paragraph_break_before = False
+        if prev_y is not None and size <= body_size * 1.3:
+            if use_indent and abs(round(x) - para_indent) < body_size * 0.6:
+                paragraph_break_before = True
+            if y - prev_y > line_height * 2.0:
+                paragraph_break_before = True
+        adapted.append(
+            LayoutLine(
+                page=candidate.page if candidate is not None else raw_lines[0].page,
+                y=y,
+                x=x,
+                width=width,
+                text=text,
+                size=size,
+                font=candidate.font if candidate is not None else "",
+                flags=candidate.flags if candidate is not None else 0,
+                paragraph_break_before=paragraph_break_before,
+                source_ordinal=(candidate.source_ordinal if candidate is not None else -1),
+            )
+        )
+        prev_y = y
+    return adapted, left_margin
 
 
 # Fix #2: Header/footer stripping
@@ -412,11 +496,79 @@ def _has_scene_break_image(page, page_width: float, page_height: float) -> List[
     return break_ys
 
 
+def _fragment_legacy_text(
+    lines: List[LayoutLine], scene_break_ys: List[float]
+) -> str:
+    text = ""
+    previous: LayoutLine | None = None
+    for line in lines:
+        if previous is not None and any(
+            previous.y < scene_y < line.y for scene_y in scene_break_ys
+        ):
+            text += "\n* * *\n"
+        if line.paragraph_break_before:
+            text += "\n"
+        text += line.text + "\n"
+        previous = line
+    return text.strip()
+
+
+def _make_fragment(
+    page_number: int,
+    lines: List[LayoutLine],
+    *,
+    heading_levels: Dict[str, int],
+    scene_break_ys: List[float],
+    body_margin_x: float,
+) -> PageFragment | None:
+    if not lines:
+        return None
+    return PageFragment(
+        page=page_number,
+        lines=tuple(lines),
+        legacy_text=_fragment_legacy_text(lines, scene_break_ys),
+        heading_levels=heading_levels,
+        scene_break_ys=tuple(scene_break_ys),
+        body_margin_x=body_margin_x,
+    )
+
+
+def _fallback_paragraph_blocks(text: str, page: int) -> List[Dict[str, Any]]:
+    blocks = []
+    for raw_paragraph in text.split("\n\n"):
+        paragraph = " ".join(raw_paragraph.splitlines()).strip()
+        if paragraph:
+            blocks.append({"type": "paragraph", "text": paragraph, "page": page})
+    return reindex_blocks(blocks)
+
+
+def _media_anchor_index(chapter: Dict[str, Any], source_page: int) -> int:
+    blocks = chapter.get("blocks")
+    if blocks is not None:
+        eligible = [
+            block["index"]
+            for block in blocks
+            if block.get("page") is not None and block["page"] <= source_page
+        ]
+        return eligible[-1] if eligible else -1
+    paragraphs = extract_paragraphs(chapter["text_content"])
+    if not paragraphs:
+        return -1
+    page_end = chapter.get("_page_end_offsets", {}).get(
+        source_page, len(chapter["text_content"])
+    )
+    prefix_index = len(
+        extract_paragraphs(chapter["text_content"][:page_end])
+    ) - 1
+    return min(prefix_index, len(paragraphs) - 1)
+
+
 # ---------- Main API ----------
 
 def extract_chapters(
     pdf_path: str,
     media_output_dir: str | Path | None = None,
+    structured_text: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Extract chapters from a PDF with proper paragraph structure.
@@ -451,6 +603,7 @@ def extract_chapters(
     # ─── TIER 1: Embedded Table of Contents (Bookmarks) ─────────────────
     toc = doc.get_toc()
     valid_toc = [t for t in toc if t[2] > 0] if toc else []
+    complete_toc = list(valid_toc)
 
     # Pre-extract all pages — text, processed lines, and scene break data.
     # Cached here so Tier 2 doesn't re-extract (2x speedup on large PDFs).
@@ -474,27 +627,47 @@ def extract_chapters(
                 except Exception:
                     page_media[page_num + 1] = []
 
-            raw_lines = _extract_lines(page)
+            raw_layout_lines = _extract_layout_lines(page, page_num + 1)
+            raw_lines = [
+                (line.y, line.x, line.text, line.size, line.width)
+                for line in raw_layout_lines
+            ]
             if not raw_lines:
                 page_texts[page_num] = ""
-                page_cache[page_num] = {"lines": [], "scene_break_ys": [], "width": page_width, "height": page_height}
+                page_cache[page_num] = {
+                    "lines": [], "layout_lines": [], "left_margin": 0,
+                    "scene_break_ys": [], "width": page_width, "height": page_height,
+                }
                 continue
 
             # Fix #2: Strip headers/footers
             lines = _strip_headers_footers(raw_lines, page_height, page_line_fingerprints)
             if not lines:
                 page_texts[page_num] = ""
-                page_cache[page_num] = {"lines": [], "scene_break_ys": [], "width": page_width, "height": page_height}
+                page_cache[page_num] = {
+                    "lines": [], "layout_lines": [], "left_margin": 0,
+                    "scene_break_ys": [], "width": page_width, "height": page_height,
+                }
                 continue
 
             lines = _merge_drop_caps(lines, body_size)
             left_margin, para_indent, use_indent, line_height = _detect_paragraph_style(lines, body_size)
+            layout_lines, structured_left_margin = _adapt_layout_lines(
+                raw_layout_lines, lines, body_size
+            )
 
             # Fix #8: Detect scene break images on this page
             scene_break_ys = _has_scene_break_image(page, page_width, page_height)
 
             # Cache processed data for Tier 2 reuse
-            page_cache[page_num] = {"lines": lines, "scene_break_ys": scene_break_ys, "width": page_width, "height": page_height}
+            page_cache[page_num] = {
+                "lines": lines,
+                "layout_lines": layout_lines,
+                "left_margin": structured_left_margin,
+                "scene_break_ys": scene_break_ys,
+                "width": page_width,
+                "height": page_height,
+            }
 
             page_text = ""
             prev_y: float | None = None
@@ -521,7 +694,10 @@ def extract_chapters(
             page_texts[page_num] = page_text.strip()
         except Exception:
             page_texts[page_num] = ""
-            page_cache[page_num] = {"lines": [], "scene_break_ys": [], "width": 0, "height": 0}
+            page_cache[page_num] = {
+                "lines": [], "layout_lines": [], "left_margin": 0,
+                "scene_break_ys": [], "width": 0, "height": 0,
+            }
 
     # Apply TIER 1 if TOC exists
     if valid_toc:
@@ -547,6 +723,7 @@ def extract_chapters(
 
         valid_toc.sort(key=lambda x: x[2])
         toc_by_page = {}
+        toc_marker_by_page = {}
         for item in valid_toc:
             p = item[2]
             title = item[1].strip()
@@ -555,6 +732,29 @@ def extract_chapters(
                 continue
             if p not in toc_by_page:
                 toc_by_page[p] = title
+                toc_marker_by_page[p] = item
+
+        selected_marker_ids = {id(item) for item in toc_marker_by_page.values()}
+
+        def descendant_heading_levels(marker) -> Dict[str, int]:
+            marker_index = next(
+                index for index, item in enumerate(complete_toc) if item is marker
+            )
+            descendants = []
+            for item in complete_toc[marker_index + 1:]:
+                if id(item) in selected_marker_ids:
+                    break
+                if item[0] > marker[0]:
+                    descendants.append(item)
+            if not descendants:
+                return {}
+            first_depth = descendants[0][0]
+            return {
+                normalize_layout_text(_sanitize_text(item[1])): (
+                    2 if item[0] == first_depth else 3
+                )
+                for item in descendants
+            }
 
         current_chap = None
         for page_num in range(len(doc)):
@@ -574,11 +774,32 @@ def extract_chapters(
                     "_media_key": next_chapter_key,
                     "_page_end_offsets": {},
                     "_heading_positions": {},
+                    "_structured_fragments": [],
+                    "_heading_levels": descendant_heading_levels(
+                        toc_marker_by_page[p]
+                    ) if p in toc_marker_by_page else {},
                 }
                 next_chapter_key += 1
             page_start_chapter_keys[p] = current_chap["_media_key"]
             if page_texts[page_num]:
                 current_chap["text_content"] += page_texts[page_num] + "\n\n"
+            cached = page_cache[page_num]
+            owned_lines = list(cached.get("layout_lines", []))
+            if p == current_chap["start_page"]:
+                title_key = normalize_layout_text(_sanitize_text(current_chap["title"]))
+                for line_index, line in enumerate(owned_lines):
+                    if normalize_layout_text(line.text) == title_key:
+                        del owned_lines[line_index]
+                        break
+            fragment = _make_fragment(
+                p,
+                owned_lines,
+                heading_levels=current_chap["_heading_levels"],
+                scene_break_ys=cached.get("scene_break_ys", []),
+                body_margin_x=cached.get("left_margin", 0),
+            )
+            if fragment is not None:
+                current_chap["_structured_fragments"].append(fragment)
             current_chap["_page_end_offsets"][p] = len(current_chap["text_content"])
 
         if current_chap and current_chap["text_content"].strip():
@@ -602,6 +823,23 @@ def extract_chapters(
                 continue
             page_width = cached.get("width", 0)
             scene_break_ys = cached.get("scene_break_ys", [])
+            layout_lines = cached.get("layout_lines", [])
+            owned_layout_lines: List[LayoutLine] = []
+            structured_title_indices: set[int] = set()
+
+            def flush_owned_fragment() -> None:
+                if current is None or not owned_layout_lines:
+                    return
+                fragment = _make_fragment(
+                    p,
+                    list(owned_layout_lines),
+                    heading_levels={},
+                    scene_break_ys=scene_break_ys,
+                    body_margin_x=cached.get("left_margin", 0),
+                )
+                if fragment is not None:
+                    current["_structured_fragments"].append(fragment)
+                owned_layout_lines.clear()
 
             left_margin, para_indent, use_indent, line_height = _detect_paragraph_style(lines, body_size)
 
@@ -635,11 +873,13 @@ def extract_chapters(
                     if is_subtitle:
                         # Fix #3: Merge as subtitle into current chapter title
                         current["title"] = current["title"] + " — " + stripped
+                        structured_title_indices.add(idx)
                         prev_y = y
                         continue
 
                     # It's a genuine new chapter heading
                     if current is not None:
+                        flush_owned_fragment()
                         chapters.append(current)
 
                     title = stripped
@@ -659,6 +899,7 @@ def extract_chapters(
                         "_media_key": next_chapter_key,
                         "_page_end_offsets": {p: 0},
                         "_heading_positions": {p: [(y, next_chapter_key)]},
+                        "_structured_fragments": [],
                     }
                     next_chapter_key += 1
                     page_start_chapter_keys.setdefault(p, current["_media_key"])
@@ -680,6 +921,7 @@ def extract_chapters(
                                 and not _BARE_NUMBER_RE.match(peek_stripped)
                                 and peek_y - y < body_size * 4):
                             current["title"] = current["title"] + " — " + peek_stripped
+                            structured_title_indices.add(peek_idx)
                         else:
                             break
 
@@ -695,6 +937,7 @@ def extract_chapters(
                         "_media_key": next_chapter_key,
                         "_page_end_offsets": {p: 0},
                         "_heading_positions": {},
+                        "_structured_fragments": [],
                     }
                     next_chapter_key += 1
                     page_start_chapter_keys.setdefault(p, current["_media_key"])
@@ -717,7 +960,11 @@ def extract_chapters(
                     current["text_content"] += "\n"
                 current["text_content"] += text + "\n"
                 current["_page_end_offsets"][p] = len(current["text_content"])
+                if idx not in structured_title_indices and idx < len(layout_lines):
+                    owned_layout_lines.append(layout_lines[idx])
                 prev_y = y
+
+            flush_owned_fragment()
 
         if current is not None:
             chapters.append(current)
@@ -813,6 +1060,21 @@ def extract_chapters(
         c["title"] = _sanitize_text(c["title"]).strip()
         c["_page_end_offsets"] = normalized_offsets
 
+    if structured_text:
+        for chapter in chapters:
+            fragments = chapter.get("_structured_fragments", [])
+            blocks = extract_chapter_blocks(
+                fragments,
+                body_size=body_size,
+                chapter_title=chapter["title"],
+            )
+            if not blocks and chapter["text_content"]:
+                blocks = _fallback_paragraph_blocks(
+                    chapter["text_content"], chapter["start_page"]
+                )
+            chapter["blocks"] = blocks
+            chapter["text_content"] = blocks_to_text(blocks)
+
     if media_root is not None:
         hash_pages: Dict[str, set[int]] = {}
         for page_number, items in page_media.items():
@@ -879,16 +1141,10 @@ def extract_chapters(
                 if target is None:
                     continue
 
-                paragraphs = extract_paragraphs(target["text_content"])
-                page_end_offset = target.get("_page_end_offsets", {}).get(
-                    page_number, len(target["text_content"])
-                )
-                page_prefix = target["text_content"][:page_end_offset]
-                after_para_index = len(extract_paragraphs(page_prefix)) - 1
-                if paragraphs:
-                    after_para_index = min(after_para_index, len(paragraphs) - 1)
                 anchored_item = dict(item)
-                anchored_item["after_para_index"] = after_para_index
+                anchored_item["after_para_index"] = _media_anchor_index(
+                    target, page_number
+                )
                 target["media"].append(anchored_item)
 
     for chapter in chapters:

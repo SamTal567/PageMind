@@ -9,7 +9,9 @@ backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
-from parser import extract_chapters
+import structured_content
+from parser import compute_para_hash, extract_chapters, extract_paragraphs
+from structured_content import blocks_to_text
 
 
 def make_hierarchical_toc_pdf(path: Path) -> None:
@@ -40,6 +42,42 @@ def make_hierarchical_toc_pdf(path: Path) -> None:
         [2, "Chapter 2. Second Chapter", 8],
         [3, "Chapter Two Section", 9],
     ])
+    document.save(path)
+    document.close()
+
+
+def make_structured_toc_pdf(path: Path) -> None:
+    document = fitz.open()
+
+    first = document.new_page(width=612, height=792)
+    first.insert_text((72, 30), "RUNNING HEADER", fontsize=9)
+    first.insert_text((72, 80), "Chapter 1. Foundations", fontsize=18.9)
+    first.insert_text((72, 125), "Architecture", fontsize=15.8)
+    first.insert_text((72, 165), "T", fontsize=18.9)
+    first.insert_text((90, 185), "he office\u00a0file starts here.", fontsize=10.5)
+
+    second = document.new_page(width=612, height=792)
+    second.insert_text((72, 30), "RUNNING HEADER", fontsize=9)
+    second.insert_text((72, 90), "Patterns", fontsize=15.8)
+    second.insert_text((72, 135), "- First structured item", fontsize=10.5)
+    second.insert_text((82.5, 149), "continues here.", fontsize=10.5)
+
+    third = document.new_page(width=612, height=792)
+    third.insert_text((72, 30), "RUNNING HEADER", fontsize=9)
+    third.insert_text((72, 80), "Chapter 2. Next", fontsize=18.9)
+    third.insert_text((72, 125), "Later Topic", fontsize=15.8)
+    third.insert_text((90, 165), "Second chapter body.", fontsize=10.5)
+
+    document.set_toc(
+        [
+            [1, "Book", 1],
+            [2, "Chapter 1. Foundations", 1],
+            [3, "Architecture", 1],
+            [4, "Patterns", 2],
+            [2, "Chapter 2. Next", 3],
+            [3, "Later Topic", 3],
+        ]
+    )
     document.save(path)
     document.close()
 
@@ -77,3 +115,109 @@ def test_flat_toc_keeps_plain_chapter_titles(tmp_path):
     chapters = extract_chapters(str(pdf_path))
 
     assert [chapter["title"] for chapter in chapters] == ["Alice", "Bob"]
+
+
+def test_structured_fixture_freezes_exact_default_output(tmp_path):
+    pdf_path = tmp_path / "structured-toc.pdf"
+    make_structured_toc_pdf(pdf_path)
+
+    chapters = extract_chapters(str(pdf_path))
+
+    assert chapters == [
+        {
+            "number": 1,
+            "title": "Chapter 1. Foundations",
+            "start_page": 1,
+            "text_content": (
+                "Architecture\n\nThe office file starts here.\n\nPatterns\n\n"
+                "- First structured item\ncontinues here."
+            ),
+        },
+        {
+            "number": 2,
+            "title": "Chapter 2. Next",
+            "start_page": 3,
+            "text_content": "Later Topic\n\nSecond chapter body.",
+        },
+    ]
+    assert all("blocks" not in chapter for chapter in chapters)
+    assert [
+        paragraph["para_hash"]
+        for paragraph in extract_paragraphs(chapters[0]["text_content"])
+    ] == [
+        compute_para_hash("Architecture"),
+        compute_para_hash("The office file starts here."),
+        compute_para_hash("Patterns"),
+        compute_para_hash("- First structured item continues here."),
+    ]
+
+
+def test_structured_toc_owns_descendants_and_normalized_visible_text(tmp_path):
+    pdf_path = tmp_path / "structured-toc.pdf"
+    make_structured_toc_pdf(pdf_path)
+
+    chapters = extract_chapters(str(pdf_path), structured_text=True)
+    first = chapters[0]
+
+    assert [block["type"] for block in first["blocks"]] == [
+        "heading",
+        "paragraph",
+        "heading",
+        "list_item",
+    ]
+    assert [
+        block["level"] for block in first["blocks"] if block["type"] == "heading"
+    ] == [2, 3]
+    assert [block["page"] for block in first["blocks"]] == [1, 1, 2, 2]
+    assert first["text_content"] == (
+        "Architecture\n\nThe office file starts here.\n\n"
+        "Patterns\n\nFirst structured item continues here."
+    )
+    assert first["text_content"] == blocks_to_text(first["blocks"])
+    assert [block["para_hash"] for block in first["blocks"]] == [
+        compute_para_hash("Architecture"),
+        compute_para_hash("The office file starts here."),
+        compute_para_hash("Patterns"),
+        compute_para_hash("First structured item continues here."),
+    ]
+    assert "Chapter 1. Foundations" not in first["text_content"]
+    assert [block.get("level") for block in chapters[1]["blocks"]] == [2, None]
+
+
+def test_structured_classification_falls_back_only_for_failed_fragment(
+    tmp_path, monkeypatch, caplog
+):
+    pdf_path = tmp_path / "structured-toc.pdf"
+    make_structured_toc_pdf(pdf_path)
+    original = structured_content.classify_page_lines
+
+    def fail_second_page(lines, **kwargs):
+        if lines and lines[0].page == 2:
+            raise RuntimeError("fixture text must not be logged")
+        return original(lines, **kwargs)
+
+    monkeypatch.setattr(structured_content, "classify_page_lines", fail_second_page)
+    with caplog.at_level("ERROR"):
+        first = extract_chapters(str(pdf_path), structured_text=True)[0]
+
+    assert [block["type"] for block in first["blocks"]] == [
+        "heading",
+        "paragraph",
+        "paragraph",
+        "paragraph",
+    ]
+    assert [block["page"] for block in first["blocks"]] == [1, 1, 2, 2]
+    assert first["text_content"] == (
+        "Architecture\n\nThe office file starts here.\n\n"
+        "Patterns\n\n- First structured item continues here."
+    )
+    assert all(
+        block["para_hash"] == compute_para_hash(block["text"])
+        for block in first["blocks"]
+    )
+    assert "page 2" in caplog.text
+    assert "structured_classification" in caplog.text
+    assert all(
+        "fixture text must not be logged" not in record.getMessage()
+        for record in caplog.records
+    )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import logging
 import re
 from typing import Any
 
@@ -10,6 +11,8 @@ _UNORDERED_MARKER_RE = re.compile(r"^\s*([•◦▪‣*-])\s+(.+)$")
 _ORDERED_MARKER_RE = re.compile(
     r"^\s*((?:\d+|[A-Za-z]|[ivxlcdm]+)[.)])\s+(.+)$", re.I
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,17 @@ class LayoutLine:
     font: str
     flags: int
     paragraph_break_before: bool = False
+    source_ordinal: int = -1
+
+
+@dataclass(frozen=True)
+class PageFragment:
+    page: int
+    lines: tuple[LayoutLine, ...]
+    legacy_text: str
+    heading_levels: dict[str, int]
+    scene_break_ys: tuple[float, ...]
+    body_margin_x: float
 
 
 def normalize_layout_text(text: str) -> str:
@@ -334,6 +348,42 @@ def classify_page_lines(
         list_run_open = False
 
     flush_prose()
+    return reindex_blocks(blocks)
+
+
+def extract_chapter_blocks(
+    fragments: list[PageFragment],
+    *,
+    body_size: float,
+    chapter_title: str,
+) -> list[dict[str, Any]]:
+    """Classify ordered chapter-owned page fragments with local fallback."""
+    del chapter_title
+    blocks: list[dict[str, Any]] = []
+    for fragment in fragments:
+        try:
+            blocks.extend(
+                classify_page_lines(
+                    list(fragment.lines),
+                    body_size=body_size,
+                    heading_levels=fragment.heading_levels,
+                    scene_break_ys=list(fragment.scene_break_ys),
+                    body_margin_x=fragment.body_margin_x,
+                )
+            )
+        except Exception:
+            logger.error(
+                "Structured classification failed on page %s at stage "
+                "structured_classification",
+                fragment.page,
+                exc_info=True,
+            )
+            for raw_paragraph in fragment.legacy_text.split("\n\n"):
+                text = " ".join(raw_paragraph.splitlines()).strip()
+                if text:
+                    blocks.append(
+                        {"type": "paragraph", "text": text, "page": fragment.page}
+                    )
     return reindex_blocks(blocks)
 
 
