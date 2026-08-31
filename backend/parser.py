@@ -85,7 +85,7 @@ _TOC_ENGLISH_CHAPTER_NUMBER = (
     r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
     r"(?:[-\s](?:one|two|three|four|five|six|seven|eight|nine))?)"
 )
-_TOC_CHAPTER_NUMBER = rf"(?:\d+|[ivxlcdm]+|{_TOC_ENGLISH_CHAPTER_NUMBER})"
+_TOC_CHAPTER_NUMBER = rf"(?:\d+(?!\.\d)|[ivxlcdm]+|{_TOC_ENGLISH_CHAPTER_NUMBER})"
 
 _TOC_NUMBERED_CHAPTER_RE = re.compile(
     rf"^\s*chapter\s+{_TOC_CHAPTER_NUMBER}\b",

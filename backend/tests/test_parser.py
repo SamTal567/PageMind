@@ -34,9 +34,9 @@ def make_hierarchical_toc_pdf(path: Path) -> None:
         [1, "Preface", 2],
         [1, "Part I. Foundations", 3],
         [2, "Chapter 1. First Chapter", 4],
-        [3, "Chapter Overview", 5],
-        [3, "Chapter Notes", 6],
-        [3, "Chapter Exercises", 7],
+        [3, "Chapter 1.1 Overview", 5],
+        [3, "Chapter 1.2 Notes", 6],
+        [3, "Chapter 1.3 Exercises", 7],
         [2, "Chapter 2. Second Chapter", 8],
         [3, "Chapter Two Section", 9],
     ])
