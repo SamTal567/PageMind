@@ -84,6 +84,7 @@ If a new AI agent is picking up this project, here is the current state of the c
   - [x] Strengthen `_is_chapter_heading()` to reject single-word ALL-CAPS POV headers (GLYNDON, KILLIAN).
   - [x] Group extracted text lines into clean paragraph blocks separated by `\n\n`.
   - [x] **New Improvements**: Global body font size, header/footer stripping, multi-line title merging, TOC filtering, Unicode normalization, centered text detection, and scene break image detection.
+  - [x] Filter hierarchical PDF bookmarks to the real numbered-chapter level while preserving pre-chapter text as a single **Front Matter** section.
   - [x] Add `POST /admin/reparse/{book_id}` endpoint. *(already existed)*
 - [x] **Subtask 1.3: Paragraph Hash Anchor System**
   - [x] Implement `para_hash = MD5(text[:80])[:8]` in `parser.py`.
@@ -95,7 +96,7 @@ If a new AI agent is picking up this project, here is the current state of the c
   - [x] Persist extracted media with validated filesystem finalization/cleanup helpers and isolated SQLite test coverage.
   - [x] Expose ordered mixed content blocks and render them in the virtualized reader without scroll jumps.
   - [x] Complete end-to-end automated and visual verification.
-  - Verification: Python 3.12.10 backend suite `52 passed, 1 warning`; portable frontend suite `11 passed`; explicit real-Chrome gate passed in an exactly measured 390px shell with stable paragraph progress across two reloads; Vite production build `209 modules transformed` with zero errors; deterministic desktop/mobile upload-to-reader visual QA passed.
+  - Verification: Python 3.12.10 backend suite `54 passed, 1 warning`; portable frontend suite `11 passed`; explicit real-Chrome gate passed in an exactly measured 390px shell with stable paragraph progress across two reloads; Vite production build `209 modules transformed` with zero errors; deterministic desktop/mobile upload-to-reader visual QA passed.
   - Out of scope: OCR and semantic HTML table reconstruction.
 
 ---

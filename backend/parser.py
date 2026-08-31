@@ -79,6 +79,24 @@ _TOC_SKIP_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+_TOC_ENGLISH_CHAPTER_NUMBER = (
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+    r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+    r"(?:[-\s](?:one|two|three|four|five|six|seven|eight|nine))?)"
+)
+_TOC_CHAPTER_NUMBER = rf"(?:\d+|[ivxlcdm]+|{_TOC_ENGLISH_CHAPTER_NUMBER})"
+
+_TOC_NUMBERED_CHAPTER_RE = re.compile(
+    rf"^\s*chapter\s+{_TOC_CHAPTER_NUMBER}\b",
+    re.IGNORECASE,
+)
+
+_TOC_CHAPTER_BOUNDARY_RE = re.compile(
+    rf"^\s*(?:chapter\s+{_TOC_CHAPTER_NUMBER}|prologue|epilogue|interlude)\b",
+    re.IGNORECASE,
+)
+
 
 # ---------- Fix #5: Unicode Normalization ----------
 
@@ -507,6 +525,26 @@ def extract_chapters(
 
     # Apply TIER 1 if TOC exists
     if valid_toc:
+        toc_levels = {item[0] for item in valid_toc}
+        numbered_chapters = [
+            item for item in valid_toc
+            if _TOC_NUMBERED_CHAPTER_RE.match(item[1].strip())
+        ]
+        filtered_hierarchy = len(toc_levels) > 1 and len(numbered_chapters) >= 2
+        if filtered_hierarchy:
+            chapter_level = max(
+                {item[0] for item in numbered_chapters},
+                key=lambda level: (
+                    sum(item[0] == level for item in numbered_chapters),
+                    -level,
+                ),
+            )
+            valid_toc = [
+                item for item in valid_toc
+                if item[0] == chapter_level
+                and _TOC_CHAPTER_BOUNDARY_RE.match(item[1].strip())
+            ]
+
         valid_toc.sort(key=lambda x: x[2])
         toc_by_page = {}
         for item in valid_toc:
@@ -524,7 +562,10 @@ def extract_chapters(
             if p in toc_by_page or current_chap is None:
                 if current_chap and current_chap["text_content"].strip():
                     chapters.append(current_chap)
-                title = toc_by_page.get(p, f"Section {len(chapters)+1}")
+                title = toc_by_page.get(
+                    p,
+                    "Front Matter" if filtered_hierarchy else f"Section {len(chapters)+1}",
+                )
                 current_chap = {
                     "number": len(chapters) + 1,
                     "title": title,
