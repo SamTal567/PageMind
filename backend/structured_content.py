@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import re
 from typing import Any
+
+
+_UNORDERED_MARKER_RE = re.compile(r"^\s*([•◦▪‣*-])\s+(.+)$")
+_ORDERED_MARKER_RE = re.compile(
+    r"^\s*((?:\d+|[A-Za-z]|[ivxlcdm]+)[.)])\s+(.+)$", re.I
+)
 
 
 @dataclass(frozen=True)
@@ -28,33 +35,60 @@ def semantic_hash(text: str, label: str | None = None) -> str:
     return hashlib.md5(clean.encode("utf-8")).hexdigest()[:8]
 
 
+def _font_traits(line: LayoutLine) -> tuple[bool, bool, bool]:
+    name = line.font.casefold()
+    return (
+        bool(line.flags & 16) or "bold" in name or "semibold" in name,
+        bool(line.flags & 2) or "italic" in name or name.endswith("-it"),
+        bool(line.flags & 8)
+        or any(token in name for token in ("mono", "courier", "consolas")),
+    )
+
+
+def _marker_parts(line: LayoutLine) -> tuple[str, str, str] | None:
+    unordered = _UNORDERED_MARKER_RE.match(line.text)
+    if unordered:
+        return "unordered", unordered.group(1), unordered.group(2)
+    ordered = _ORDERED_MARKER_RE.match(line.text)
+    if ordered:
+        return "ordered", ordered.group(1), ordered.group(2)
+    return None
+
+
+def _join_reflow_text(parts: list[str]) -> str:
+    joined = ""
+    for part in parts:
+        current = part.strip()
+        if not joined:
+            joined = current
+            continue
+        if (
+            joined[-1:] in {"-", "\u00ad"}
+            and len(joined) >= 2
+            and joined[-2].isalpha()
+            and current[:1].isalpha()
+            and current[:1].islower()
+        ):
+            joined = joined[:-1] + current
+        else:
+            joined += " " + current
+    return joined
+
+
 def classify_page_lines(
     lines: list[LayoutLine],
     *,
     body_size: float,
     heading_levels: dict[str, int],
     scene_break_ys: list[float],
+    body_margin_x: float | None = None,
 ) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     prose: list[LayoutLine] = []
 
-    def flush_prose() -> None:
-        if not prose:
-            return
-        blocks.append(
-            {
-                "type": "paragraph",
-                "text": " ".join(item.text.strip() for item in prose),
-                "page": prose[0].page,
-            }
-        )
-        prose.clear()
-
-    for index, line in enumerate(lines):
-        if line.paragraph_break_before:
-            flush_prose()
-        normalized = normalize_layout_text(line.text)
-        bookmark_level = heading_levels.get(normalized)
+    def heading_level_at(index: int) -> int | None:
+        line = lines[index]
+        bookmark_level = heading_levels.get(normalize_layout_text(line.text))
         has_surrounding_lines = 0 < index < len(lines) - 1
         previous_gap = line.y - lines[index - 1].y if index else 0
         next_gap = lines[index + 1].y - line.y if index + 1 < len(lines) else 0
@@ -65,22 +99,239 @@ def classify_page_lines(
             and previous_gap >= body_size * 1.4
             and next_gap >= body_size * 1.4
         )
-        if bookmark_level is not None or font_heading:
+        if bookmark_level is not None:
+            return max(2, min(3, int(bookmark_level)))
+        return 3 if font_heading else None
+
+    heading_levels_by_line = [heading_level_at(index) for index in range(len(lines))]
+    if body_margin_x is None:
+        body_candidates = [
+            line.x
+            for index, line in enumerate(lines)
+            if heading_levels_by_line[index] is None
+            and line.size <= body_size * 1.3
+        ]
+        body_margin_x = min(body_candidates, default=min((line.x for line in lines), default=0.0))
+
+    scene_after: set[int] = set()
+    scene_coordinates = sorted(set(scene_break_ys))
+    for index, (current, following) in enumerate(zip(lines, lines[1:])):
+        if current.page != following.page or current.y >= following.y:
+            continue
+        if any(current.y < coordinate < following.y for coordinate in scene_coordinates):
+            scene_after.add(index)
+
+    def flush_prose() -> None:
+        if not prose:
+            return
+        blocks.append(
+            {
+                "type": "paragraph",
+                "text": _join_reflow_text([item.text for item in prose]),
+                "page": prose[0].page,
+            }
+        )
+        prose.clear()
+
+    def run_can_cross(previous_index: int, next_index: int) -> bool:
+        return (
+            next_index < len(lines)
+            and previous_index not in scene_after
+            and lines[previous_index].page == lines[next_index].page
+        )
+
+    index = 0
+    list_run_open = False
+    tolerance = body_size * 0.6
+    while index < len(lines):
+        if index and index - 1 in scene_after:
+            flush_prose()
+            blocks.append(
+                {
+                    "type": "scene_break",
+                    "text": "* * *",
+                    "page": lines[index - 1].page,
+                }
+            )
+            list_run_open = False
+
+        line = lines[index]
+        heading_level = heading_levels_by_line[index]
+        if heading_level is not None:
             flush_prose()
             blocks.append(
                 {
                     "type": "heading",
                     "text": line.text.strip(),
-                    "level": (
-                        max(2, min(3, int(bookmark_level)))
-                        if bookmark_level is not None
-                        else 3
+                    "level": heading_level,
+                    "page": line.page,
+                }
+            )
+            index += 1
+            list_run_open = False
+            continue
+
+        # Code has priority over all other non-heading semantic shapes.
+        if _font_traits(line)[2]:
+            end = index + 1
+            while (
+                run_can_cross(end - 1, end)
+                and heading_levels_by_line[end] is None
+                and _font_traits(lines[end])[2]
+                and abs(lines[end].x - line.x) <= tolerance
+            ):
+                end += 1
+            if end - index >= 2:
+                flush_prose()
+                blocks.append(
+                    {
+                        "type": "code",
+                        "text": "\n".join(item.text for item in lines[index:end]),
+                        "page": line.page,
+                    }
+                )
+                index = end
+                list_run_open = False
+                continue
+
+        marker = _marker_parts(line)
+        if marker is not None:
+            list_kind, marker_text, item_text = marker
+            content_indent = line.x + max(
+                body_size, len(marker_text) * body_size * 0.55
+            )
+            end = index + 1
+            while (
+                run_can_cross(end - 1, end)
+                and heading_levels_by_line[end] is None
+                and _marker_parts(lines[end]) is None
+                and not _font_traits(lines[end])[2]
+                and abs(lines[end].x - content_indent) <= tolerance
+            ):
+                end += 1
+            has_hanging_continuation = end > index + 1
+            next_is_marker = (
+                run_can_cross(index, index + 1)
+                and _marker_parts(lines[index + 1]) is not None
+            )
+            if has_hanging_continuation or next_is_marker or list_run_open:
+                flush_prose()
+                blocks.append(
+                    {
+                        "type": "list_item",
+                        "list_kind": list_kind,
+                        "marker": marker_text,
+                        "level": int(
+                            max(0.0, line.x - body_margin_x) / (body_size * 2)
+                        ),
+                        "text": _join_reflow_text(
+                            [item_text]
+                            + [item.text for item in lines[index + 1 : end]]
+                        ),
+                        "page": line.page,
+                    }
+                )
+                index = end
+                list_run_open = True
+                continue
+
+        # A definition needs an emphasized short label and two consistently
+        # indented, ordinary description lines before any boundaries are waived.
+        bold, italic, mono = _font_traits(line)
+        emphasized_label = (
+            (bold or italic)
+            and not mono
+            and len(line.text.split()) <= 8
+            and len(line.text.strip()) <= 80
+        )
+        definition_end = index + 1
+        if emphasized_label and index + 2 < len(lines):
+            description_x = lines[index + 1].x
+            while definition_end < len(lines):
+                candidate = lines[definition_end]
+                candidate_bold, candidate_italic, candidate_mono = _font_traits(candidate)
+                if (
+                    not run_can_cross(definition_end - 1, definition_end)
+                    or heading_levels_by_line[definition_end] is not None
+                    or _marker_parts(candidate) is not None
+                    or candidate_mono
+                    or candidate_bold
+                    or candidate_italic
+                    or candidate.x - line.x < body_size
+                    or abs(candidate.x - description_x) > tolerance
+                ):
+                    break
+                definition_end += 1
+        if definition_end - index - 1 >= 2:
+            flush_prose()
+            blocks.append(
+                {
+                    "type": "definition",
+                    "label": line.text.strip(),
+                    "text": _join_reflow_text(
+                        [item.text for item in lines[index + 1 : definition_end]]
                     ),
                     "page": line.page,
                 }
             )
-        else:
-            prose.append(line)
+            index = definition_end
+            list_run_open = False
+            continue
+
+        # Quotes require a proven two-line indentation run or explicit italic
+        # opening/closing quotation punctuation.
+        quote_end = index + 1
+        if line.x - body_margin_x >= body_size * 2:
+            while (
+                run_can_cross(quote_end - 1, quote_end)
+                and heading_levels_by_line[quote_end] is None
+                and _marker_parts(lines[quote_end]) is None
+                and not _font_traits(lines[quote_end])[2]
+                and abs(lines[quote_end].x - line.x) <= tolerance
+            ):
+                quote_end += 1
+        if quote_end - index < 2:
+            quote_end = index + 1
+            opens_quote = line.text.lstrip().startswith(('"', "'", "“", "‘"))
+            if italic and opens_quote:
+                while (
+                    run_can_cross(quote_end - 1, quote_end)
+                    and heading_levels_by_line[quote_end] is None
+                    and _marker_parts(lines[quote_end]) is None
+                    and _font_traits(lines[quote_end])[1]
+                ):
+                    quote_end += 1
+                    if lines[quote_end - 1].text.rstrip().endswith(
+                        ('"', "'", "”", "’")
+                    ):
+                        break
+                if (
+                    quote_end - index < 2
+                    or not lines[quote_end - 1].text.rstrip().endswith(
+                        ('"', "'", "”", "’")
+                    )
+                ):
+                    quote_end = index + 1
+        if quote_end - index >= 2:
+            flush_prose()
+            blocks.append(
+                {
+                    "type": "quote",
+                    "text": _join_reflow_text(
+                        [item.text for item in lines[index:quote_end]]
+                    ),
+                    "page": line.page,
+                }
+            )
+            index = quote_end
+            list_run_open = False
+            continue
+
+        if line.paragraph_break_before:
+            flush_prose()
+        prose.append(line)
+        index += 1
+        list_run_open = False
 
     flush_prose()
     return reindex_blocks(blocks)
