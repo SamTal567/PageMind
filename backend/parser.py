@@ -287,14 +287,15 @@ def _adapt_layout_lines(
     raw_lines: List[LayoutLine],
     repaired_lines: List[LineTuple],
     body_size: float,
-) -> tuple[List[LayoutLine], float]:
+) -> tuple[List[LayoutLine], Dict[int, LayoutLine], float]:
     left_margin, para_indent, use_indent, line_height = _detect_paragraph_style(
         repaired_lines, body_size
     )
     used_ordinals: set[int] = set()
     adapted: List[LayoutLine] = []
+    adapted_by_repaired_index: Dict[int, LayoutLine] = {}
     prev_y: float | None = None
-    for y, x, raw_text, size, width in repaired_lines:
+    for repaired_index, (y, x, raw_text, size, width) in enumerate(repaired_lines):
         text = _sanitize_text(raw_text).strip()
         if not text:
             continue
@@ -315,22 +316,22 @@ def _adapt_layout_lines(
                 paragraph_break_before = True
             if y - prev_y > line_height * 2.0:
                 paragraph_break_before = True
-        adapted.append(
-            LayoutLine(
-                page=candidate.page if candidate is not None else raw_lines[0].page,
-                y=y,
-                x=x,
-                width=width,
-                text=text,
-                size=size,
-                font=candidate.font if candidate is not None else "",
-                flags=candidate.flags if candidate is not None else 0,
-                paragraph_break_before=paragraph_break_before,
-                source_ordinal=(candidate.source_ordinal if candidate is not None else -1),
-            )
+        adapted_line = LayoutLine(
+            page=candidate.page if candidate is not None else raw_lines[0].page,
+            y=y,
+            x=x,
+            width=width,
+            text=text,
+            size=size,
+            font=candidate.font if candidate is not None else "",
+            flags=candidate.flags if candidate is not None else 0,
+            paragraph_break_before=paragraph_break_before,
+            source_ordinal=(candidate.source_ordinal if candidate is not None else -1),
         )
+        adapted.append(adapted_line)
+        adapted_by_repaired_index[repaired_index] = adapted_line
         prev_y = y
-    return adapted, left_margin
+    return adapted, adapted_by_repaired_index, left_margin
 
 
 # Fix #2: Header/footer stripping
@@ -652,9 +653,11 @@ def extract_chapters(
 
             lines = _merge_drop_caps(lines, body_size)
             left_margin, para_indent, use_indent, line_height = _detect_paragraph_style(lines, body_size)
-            layout_lines, structured_left_margin = _adapt_layout_lines(
-                raw_layout_lines, lines, body_size
-            )
+            (
+                layout_lines,
+                layout_line_by_repaired_index,
+                structured_left_margin,
+            ) = _adapt_layout_lines(raw_layout_lines, lines, body_size)
 
             # Fix #8: Detect scene break images on this page
             scene_break_ys = _has_scene_break_image(page, page_width, page_height)
@@ -663,6 +666,7 @@ def extract_chapters(
             page_cache[page_num] = {
                 "lines": lines,
                 "layout_lines": layout_lines,
+                "layout_line_by_repaired_index": layout_line_by_repaired_index,
                 "left_margin": structured_left_margin,
                 "scene_break_ys": scene_break_ys,
                 "width": page_width,
@@ -823,7 +827,9 @@ def extract_chapters(
                 continue
             page_width = cached.get("width", 0)
             scene_break_ys = cached.get("scene_break_ys", [])
-            layout_lines = cached.get("layout_lines", [])
+            layout_line_by_repaired_index = cached.get(
+                "layout_line_by_repaired_index", {}
+            )
             owned_layout_lines: List[LayoutLine] = []
             structured_title_indices: set[int] = set()
 
@@ -960,8 +966,9 @@ def extract_chapters(
                     current["text_content"] += "\n"
                 current["text_content"] += text + "\n"
                 current["_page_end_offsets"][p] = len(current["text_content"])
-                if idx not in structured_title_indices and idx < len(layout_lines):
-                    owned_layout_lines.append(layout_lines[idx])
+                adapted_line = layout_line_by_repaired_index.get(idx)
+                if idx not in structured_title_indices and adapted_line is not None:
+                    owned_layout_lines.append(adapted_line)
                 prev_y = y
 
             flush_owned_fragment()

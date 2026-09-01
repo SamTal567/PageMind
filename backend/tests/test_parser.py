@@ -10,6 +10,7 @@ if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
 import structured_content
+import parser as parser_module
 from parser import compute_para_hash, extract_chapters, extract_paragraphs
 from structured_content import blocks_to_text
 
@@ -221,3 +222,60 @@ def test_structured_classification_falls_back_only_for_failed_fragment(
         "fixture text must not be logged" not in record.getMessage()
         for record in caplog.records
     )
+
+
+def test_structured_tier_two_keeps_lines_after_sanitized_away_repaired_line(
+    tmp_path, monkeypatch
+):
+    pdf_path = tmp_path / "tier-two-sanitized-line.pdf"
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    for y, text, size in [
+        (72, "Chapter 1", 20),
+        (110, "First visible body line.", 12),
+        (220, "Chapter 2", 20),
+        (258, "Second visible body line.", 12),
+        (368, "Chapter 3", 20),
+        (406, "Third visible body line.", 12),
+    ]:
+        page.insert_text((72, y), text, fontsize=size)
+    document.save(pdf_path)
+    document.close()
+
+    extract_layout_lines = parser_module._extract_layout_lines
+
+    def inject_sanitized_away_line(page, page_number):
+        lines = extract_layout_lines(page, page_number)
+        lines.append(
+            parser_module.LayoutLine(
+                page=page_number,
+                y=90,
+                x=72,
+                width=0,
+                text="\u200b",
+                size=12,
+                font="Helvetica",
+                flags=0,
+                source_ordinal=len(lines),
+            )
+        )
+        return sorted(lines, key=lambda line: (line.y, line.x, line.source_ordinal))
+
+    monkeypatch.setattr(
+        parser_module, "_extract_layout_lines", inject_sanitized_away_line
+    )
+
+    legacy = extract_chapters(str(pdf_path))
+    structured = extract_chapters(str(pdf_path), structured_text=True)
+    expected_text = [
+        "First visible body line.",
+        "Second visible body line.",
+        "Third visible body line.",
+    ]
+
+    assert [chapter["text_content"] for chapter in legacy] == expected_text
+    assert [chapter["text_content"] for chapter in structured] == expected_text
+    structured_block_text = [
+        [block["text"] for block in chapter["blocks"]] for chapter in structured
+    ]
+    assert structured_block_text == [[text] for text in expected_text]
