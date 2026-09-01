@@ -3,8 +3,11 @@ from fastapi.testclient import TestClient
 import sys
 import os
 import asyncio
+import sqlite3
 from pathlib import Path
+from unittest.mock import ANY, AsyncMock, Mock
 import fitz
+from pydantic import TypeAdapter, ValidationError
 
 # Ensure backend root is in sys.path
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -13,6 +16,7 @@ if backend_dir not in sys.path:
 
 import db as database
 import main
+import models
 from main import app
 from rag import _normalize_embedding_dim
 from services.image_service import _extract_character_entity_name
@@ -65,6 +69,89 @@ def test_upload_path_never_uses_client_filename(monkeypatch, tmp_path):
     assert upload_path.parent == books_dir.resolve()
     assert upload_path.suffix == ".pdf"
     assert upload_path.name != "outside.pdf"
+
+
+def test_init_db_twice_migrates_legacy_paragraphs_and_preserves_semantics(tmp_path):
+    """Missing semantic columns must be added without losing legacy rows or repeatability."""
+    legacy_path = tmp_path / "legacy.db"
+    with sqlite3.connect(legacy_path) as db:
+        db.execute(
+            """CREATE TABLE paragraphs (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   book_id INTEGER NOT NULL,
+                   chapter_id INTEGER NOT NULL,
+                   para_index INTEGER NOT NULL,
+                   para_hash TEXT NOT NULL,
+                   text TEXT NOT NULL
+               )"""
+        )
+        db.execute(
+            "INSERT INTO paragraphs (book_id, chapter_id, para_index, para_hash, text) VALUES (1,1,0,'legacy-existing','Existing')"
+        )
+
+    original_db_path = database.DB_PATH
+    database.DB_PATH = str(legacy_path)
+    try:
+        asyncio.run(database.init_db())
+        asyncio.run(database.init_db())
+
+        async def scenario():
+            db = await database.get_db()
+            try:
+                columns = await (await db.execute("PRAGMA table_info(paragraphs)")).fetchall()
+                expected = {"block_type", "block_level", "list_kind", "list_marker", "label", "source_page"}
+                assert expected <= {row["name"] for row in columns}
+
+                book_id = await database.insert_book(db, "Migrated", None, "migrated.pdf")
+                await database.insert_chapters(
+                    db,
+                    book_id,
+                    [{"number": 1, "title": "One", "start_page": 1, "text_content": "Legacy\n\nTerm"}],
+                )
+                chapter_id = (await database.list_chapters(db, book_id))[0]["id"]
+                await database.insert_paragraphs(
+                    db,
+                    book_id,
+                    chapter_id,
+                    [
+                        {"index": 1, "para_hash": "legacy-new", "text": "Legacy"},
+                        {
+                            "index": 2,
+                            "para_hash": "semantic",
+                            "text": "Meaning",
+                            "type": "definition",
+                            "level": 3,
+                            "list_kind": "ordered",
+                            "marker": "1.",
+                            "label": "Term",
+                            "page": 9,
+                        },
+                    ],
+                )
+                rows = await (await db.execute("SELECT * FROM paragraphs ORDER BY id")).fetchall()
+                return [dict(row) for row in rows]
+            finally:
+                await db.close()
+
+        rows = asyncio.run(scenario())
+    finally:
+        database.DB_PATH = original_db_path
+
+    assert rows[0]["block_type"] == "paragraph"
+    assert all(rows[0][key] is None for key in ("block_level", "list_kind", "list_marker", "label", "source_page"))
+    assert rows[1]["block_type"] == "paragraph"
+    assert all(rows[1][key] is None for key in ("block_level", "list_kind", "list_marker", "label", "source_page"))
+    assert {
+        key: rows[2][key]
+        for key in ("block_type", "block_level", "list_kind", "list_marker", "label", "source_page")
+    } == {
+        "block_type": "definition",
+        "block_level": 3,
+        "list_kind": "ordered",
+        "list_marker": "1.",
+        "label": "Term",
+        "source_page": 9,
+    }
 
 
 def test_list_books_endpoint(client):
@@ -274,6 +361,48 @@ def seeded_text_book():
     return asyncio.run(seed())
 
 
+@pytest.fixture
+def seeded_structured_book(media_storage):
+    """Semantic text rows with media between adjacent list items and a media-free list chapter."""
+    async def seed():
+        db = await database.get_db()
+        try:
+            book_id = await database.insert_book(db, "Structured API Book", None, "structured.pdf")
+            await database.insert_chapters(
+                db,
+                book_id,
+                [
+                    {"number": 1, "title": "Mixed", "start_page": 38, "text_content": "Mixed"},
+                    {"number": 2, "title": "Grouped", "start_page": 45, "text_content": "Grouped"},
+                ],
+            )
+            chapters = await database.list_chapters(db, book_id)
+            rows = [
+                {"index": 0, "para_hash": "heading-hash", "text": "Architecture", "type": "heading", "level": 2, "page": 38},
+                {"index": 1, "para_hash": "list-a", "text": "First", "type": "list_item", "level": 0, "list_kind": "unordered", "marker": "\u2022", "page": 39},
+                {"index": 2, "para_hash": "list-b", "text": "Nested", "type": "list_item", "level": 1, "list_kind": "unordered", "marker": "\u25e6", "page": 39},
+                {"index": 3, "para_hash": "definition-hash", "text": "Meaning", "type": "definition", "label": "Term", "page": 40},
+                {"index": 4, "para_hash": "paragraph-hash", "text": "Body", "type": "paragraph", "page": 41},
+                {"index": 5, "para_hash": "quote-hash", "text": "Quoted", "type": "quote", "page": 42},
+                {"index": 6, "para_hash": "code-hash", "text": "print('x')", "type": "code", "page": 43},
+                {"index": 7, "para_hash": "scene-hash", "text": "* * *", "type": "scene_break", "page": 44},
+            ]
+            await database.insert_paragraphs(db, book_id, chapters[0]["id"], rows)
+            media_file = write_png(Path(main.PDF_MEDIA_DIR) / str(book_id) / "split.png")
+            await database.insert_chapter_media(
+                db,
+                book_id,
+                chapters[0]["id"],
+                [sample_media(source_page=39, after_para_index=1, file_path=str(media_file))],
+            )
+            await database.insert_paragraphs(db, book_id, chapters[1]["id"], rows[1:3])
+            return book_id
+        finally:
+            await db.close()
+
+    return asyncio.run(seed())
+
+
 def test_chapter_endpoint_returns_backward_compatible_mixed_blocks(client, seeded_media_book):
     """Removing ordered content blocks must break mixed text-and-media chapter responses."""
     book_id = seeded_media_book
@@ -293,6 +422,120 @@ def test_old_chapter_without_media_synthesizes_paragraph_blocks(client, seeded_t
     body = response.json()
     assert response.status_code == 200
     assert all(block["type"] == "paragraph" for block in body["content_blocks"])
+    assert body["paragraphs"] == [{
+        "index": 0,
+        "para_hash": "text-only-hash",
+        "text": "Only text",
+        "type": "paragraph",
+        "level": None,
+        "kind": None,
+        "marker": None,
+        "label": None,
+        "source_page": None,
+    }]
+
+
+def test_content_block_models_validate_every_supported_variant():
+    adapter = TypeAdapter(models.ContentBlock)
+    text = {"index": 0, "para_hash": "hash", "text": "Text", "source_page": 7}
+    variants = [
+        {"type": "heading", **text, "level": 2},
+        {"type": "paragraph", **text},
+        {
+            "type": "list",
+            "items": [{**text, "kind": "ordered", "marker": "1.", "level": 0}],
+        },
+        {"type": "definition", **text, "label": "Term"},
+        {"type": "quote", **text},
+        {"type": "code", **text},
+        {"type": "scene_break", **text},
+        {"type": "image", "id": 1, "source_page": 1, "url": "/image", "width": 10, "height": 20},
+        {"type": "table", "id": 2, "source_page": 2, "url": "/table", "width": 30, "height": 40},
+    ]
+
+    assert [adapter.validate_python(block).type for block in variants] == [
+        "heading", "paragraph", "list", "definition", "quote", "code", "scene_break", "image", "table"
+    ]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "unknown", "index": 0, "para_hash": "hash", "text": "Text", "source_page": 1},
+        {
+            "type": "list",
+            "items": [{
+                "index": 0, "para_hash": "hash", "text": "Text", "kind": "bullet",
+                "marker": "-", "level": 0, "source_page": 1,
+            }],
+        },
+        {"type": "heading", "index": 0, "para_hash": "hash", "text": "Text", "level": 1, "source_page": 1},
+        {"type": "paragraph", "index": 0, "para_hash": "hash", "text": "Text", "source_page": 0},
+    ],
+)
+def test_content_block_models_reject_invalid_discriminants_and_metadata(block):
+    with pytest.raises(ValidationError):
+        TypeAdapter(models.ContentBlock).validate_python(block)
+
+
+def test_chapter_endpoint_maps_semantics_and_splits_lists_at_media(client, seeded_structured_book):
+    response = client.get(f"/books/{seeded_structured_book}/chapters/1/text")
+    assert response.status_code == 200
+    body = response.json()
+    blocks = body["content_blocks"]
+
+    assert [block["type"] for block in blocks] == [
+        "heading", "list", "image", "list", "definition", "paragraph", "quote", "code", "scene_break"
+    ]
+    assert [item["para_hash"] for item in blocks[1]["items"]] == ["list-a"]
+    assert [item["para_hash"] for item in blocks[3]["items"]] == ["list-b"]
+    assert [
+        (item["kind"], item["marker"], item["level"], item["source_page"])
+        for block in (blocks[1], blocks[3])
+        for item in block["items"]
+    ] == [("unordered", "\u2022", 0, 39), ("unordered", "\u25e6", 1, 39)]
+    assert [
+        (block["type"], block.get("para_hash"), block["source_page"])
+        for block in blocks
+        if block["type"] != "list"
+    ] == [
+        ("heading", "heading-hash", 38),
+        ("image", None, 39),
+        ("definition", "definition-hash", 40),
+        ("paragraph", "paragraph-hash", 41),
+        ("quote", "quote-hash", 42),
+        ("code", "code-hash", 43),
+        ("scene_break", "scene-hash", 44),
+    ]
+    assert blocks[4]["label"] == "Term"
+    forbidden = {"page", "block_type", "block_level", "list_kind", "list_marker"}
+    for block in blocks:
+        assert forbidden.isdisjoint(block)
+        for item in block.get("items", []):
+            assert forbidden.isdisjoint(item)
+
+    assert body["paragraphs"][0] == {
+        "index": 0,
+        "para_hash": "heading-hash",
+        "text": "Architecture",
+        "type": "heading",
+        "level": 2,
+        "kind": None,
+        "marker": None,
+        "label": None,
+        "source_page": 38,
+    }
+    assert body["paragraphs"][1]["kind"] == "unordered"
+    assert body["paragraphs"][1]["marker"] == "\u2022"
+
+
+def test_chapter_endpoint_groups_adjacent_lists_without_media(client, seeded_structured_book):
+    response = client.get(f"/books/{seeded_structured_book}/chapters/2/text")
+    assert response.status_code == 200
+    assert [block["type"] for block in response.json()["content_blocks"]] == ["list"]
+    assert [item["para_hash"] for item in response.json()["content_blocks"][0]["items"]] == [
+        "list-a", "list-b"
+    ]
 
 
 @pytest.fixture
@@ -305,9 +548,84 @@ def media_storage(monkeypatch, tmp_path):
     return storage_root
 
 
+async def persisted_text_counts():
+    db = await database.get_db()
+    try:
+        counts = []
+        for table in ("books", "chapters", "paragraphs"):
+            row = await (await db.execute(f"SELECT COUNT(*) AS count FROM {table}")).fetchone()
+            counts.append(row["count"])
+        return tuple(counts)
+    finally:
+        await db.close()
+
+
+def test_upload_parser_failure_removes_source_and_schedules_no_rag(monkeypatch, media_storage):
+    """A parser exception after saving must leave neither source nor persisted text state."""
+    before = asyncio.run(persisted_text_counts())
+    index_spy = AsyncMock()
+
+    def fail_parse(_pdf_path, media_output_dir, structured_text=False):
+        assert structured_text is True
+        raise RuntimeError("parse failed")
+
+    monkeypatch.setattr(main.pdf_parser, "detect_title_author", lambda _path: {"title": "Broken", "author": None})
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fail_parse)
+    monkeypatch.setattr(main.rag, "auto_index_book_background", index_spy)
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.post(
+            "/books/upload",
+            files={"file": ("broken.pdf", b"broken-pdf", "application/pdf")},
+        )
+
+    assert response.status_code == 500
+    assert asyncio.run(persisted_text_counts()) == before
+    assert list((media_storage / "books").iterdir()) == []
+    index_spy.assert_not_awaited()
+
+
+def test_upload_paragraph_failure_rolls_back_and_removes_source(monkeypatch, media_storage):
+    """A text-row failure must roll back book and chapter rows before any indexing is scheduled."""
+    before = asyncio.run(persisted_text_counts())
+    index_spy = AsyncMock()
+
+    def fake_extract_chapters(_pdf_path, media_output_dir, structured_text=False):
+        assert structured_text is True
+        return [{
+            "number": 1,
+            "title": "Chapter 1",
+            "start_page": 1,
+            "text_content": "Structured text",
+            "blocks": [{
+                "index": 0,
+                "para_hash": "structured-hash",
+                "text": "Structured text",
+                "type": "paragraph",
+                "page": 1,
+            }],
+        }]
+
+    monkeypatch.setattr(main.pdf_parser, "detect_title_author", lambda _path: {"title": "Broken", "author": None})
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fake_extract_chapters)
+    monkeypatch.setattr(main.database, "insert_paragraphs", AsyncMock(side_effect=RuntimeError("insert failed")))
+    monkeypatch.setattr(main.rag, "auto_index_book_background", index_spy)
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.post(
+            "/books/upload",
+            files={"file": ("broken.pdf", b"broken-pdf", "application/pdf")},
+        )
+
+    assert response.status_code == 500
+    assert asyncio.run(persisted_text_counts()) == before
+    assert list((media_storage / "books").iterdir()) == []
+    index_spy.assert_not_awaited()
+
+
 def test_upload_finalizes_extracted_media(client, monkeypatch, media_storage):
     """Omitting staged-media finalization must leave uploaded media unavailable to the chapter API."""
-    def fake_extract_chapters(_pdf_path, media_output_dir):
+    def fake_extract_chapters(_pdf_path, media_output_dir, structured_text=False):
         staged_file = write_png(Path(media_output_dir) / "staged-image.png")
         return [{
             "number": 1,
@@ -319,8 +637,11 @@ def test_upload_finalizes_extracted_media(client, monkeypatch, media_storage):
             }],
         }]
 
+    extract_mock = Mock(side_effect=fake_extract_chapters)
+    index_spy = AsyncMock()
     monkeypatch.setattr(main.pdf_parser, "detect_title_author", lambda _path: {"title": "Uploaded", "author": None})
-    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fake_extract_chapters)
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", extract_mock)
+    monkeypatch.setattr(main.rag, "auto_index_book_background", index_spy)
 
     response = client.post(
         "/books/upload",
@@ -329,6 +650,8 @@ def test_upload_finalizes_extracted_media(client, monkeypatch, media_storage):
 
     assert response.status_code == 200
     book_id = response.json()["id"]
+    extract_mock.assert_called_once_with(ANY, media_output_dir=ANY, structured_text=True)
+    index_spy.assert_awaited_once_with(book_id)
 
     async def media_rows():
         db = await database.get_db()
@@ -342,6 +665,104 @@ def test_upload_finalizes_extracted_media(client, monkeypatch, media_storage):
     assert len(rows) == 1
     assert Path(rows[0]["file_path"]).is_file()
     assert Path(rows[0]["file_path"]).name == f"image-p1-0-{'a' * 8}.png"
+
+
+def test_upload_persists_shared_page_and_fallback_structured_rows(monkeypatch, media_storage):
+    """Upload must persist Task 3 block order, identity, normalization, semantics, and pages unchanged."""
+    chapters = [
+        {
+            "number": 1,
+            "title": "Shared page",
+            "start_page": 1,
+            "text_content": "Shared body",
+            "blocks": [{
+                "index": 0,
+                "para_hash": "shared-hash",
+                "text": "Shared body",
+                "type": "paragraph",
+                "page": 1,
+            }],
+        },
+        {
+            "number": 2,
+            "title": "Forced fallback",
+            "start_page": 2,
+            "text_content": "Fallback heading\n\nFallback body",
+            "blocks": [
+                {
+                    "index": 0,
+                    "para_hash": "fallback-heading",
+                    "text": "Fallback heading",
+                    "type": "heading",
+                    "level": 3,
+                    "page": 2,
+                },
+                {
+                    "index": 1,
+                    "para_hash": "fallback-body",
+                    "text": "Fallback body",
+                    "type": "paragraph",
+                    "page": 2,
+                },
+            ],
+        },
+    ]
+    monkeypatch.setattr(main.pdf_parser, "detect_title_author", lambda _path: {"title": "Structured", "author": None})
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", Mock(return_value=chapters))
+    monkeypatch.setattr(main.rag, "auto_index_book_background", AsyncMock())
+
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            "/books/upload",
+            files={"file": ("structured.pdf", b"structured-pdf", "application/pdf")},
+        )
+
+    assert response.status_code == 200
+    book_id = response.json()["id"]
+
+    async def persisted_rows():
+        db = await database.get_db()
+        try:
+            result = []
+            for chapter in await database.list_chapters(db, book_id):
+                rows = await database.list_paragraphs(db, book_id, chapter["id"])
+                result.append([
+                    {
+                        "index": row["para_index"],
+                        "para_hash": row["para_hash"],
+                        "text": row["text"],
+                        "type": row["block_type"],
+                        "level": row["block_level"],
+                        "list_kind": row["list_kind"],
+                        "marker": row["list_marker"],
+                        "label": row["label"],
+                        "page": row["source_page"],
+                    }
+                    for row in rows
+                ])
+            return result
+        finally:
+            await db.close()
+
+    assert asyncio.run(persisted_rows()) == [
+        [{
+            "index": 0, "para_hash": "shared-hash", "text": "Shared body",
+            "type": "paragraph", "level": None, "list_kind": None,
+            "marker": None, "label": None, "page": 1,
+        }],
+        [
+            {
+                "index": 0, "para_hash": "fallback-heading", "text": "Fallback heading",
+                "type": "heading", "level": 3, "list_kind": None,
+                "marker": None, "label": None, "page": 2,
+            },
+            {
+                "index": 1, "para_hash": "fallback-body", "text": "Fallback body",
+                "type": "paragraph", "level": None, "list_kind": None,
+                "marker": None, "label": None, "page": 2,
+            },
+        ],
+    ]
 
 
 @pytest.fixture
@@ -371,7 +792,7 @@ def test_upload_survives_media_extraction_failure(client, monkeypatch, media_sto
 
 def test_upload_finalization_failure_keeps_text_upload(monkeypatch, media_storage):
     """A staged-media move failure must not reject a valid text-only upload."""
-    def fake_extract_chapters(_pdf_path, media_output_dir):
+    def fake_extract_chapters(_pdf_path, media_output_dir, structured_text=False):
         staged_file = write_png(Path(media_output_dir) / "upload-media.png")
         return [{
             "number": 1,
@@ -404,7 +825,7 @@ def test_upload_finalization_failure_keeps_text_upload(monkeypatch, media_storag
 
 def test_upload_metadata_failure_removes_inserted_media_rows(monkeypatch, media_storage):
     """A later media-row failure must not leave earlier rows pointing at removed files."""
-    def fake_extract_chapters(_pdf_path, media_output_dir):
+    def fake_extract_chapters(_pdf_path, media_output_dir, structured_text=False):
         first = write_png(Path(media_output_dir) / "upload-one.png")
         second = write_png(Path(media_output_dir) / "upload-two.png")
         return [
@@ -485,10 +906,12 @@ def test_reparse_replaces_media_records_and_files(client, seeded_media_book, mon
             }],
         }]
 
-    monkeypatch.setattr(main.pdf_parser, "extract_chapters", fake_reparse_chapters_with_one_media)
+    extract_mock = Mock(side_effect=fake_reparse_chapters_with_one_media)
+    monkeypatch.setattr(main.pdf_parser, "extract_chapters", extract_mock)
     response = client.post(f"/admin/reparse/{seeded_media_book}")
 
     assert response.status_code == 200
+    extract_mock.assert_called_once_with("media-api.pdf", media_output_dir=ANY)
 
     async def media_rows():
         db = await database.get_db()

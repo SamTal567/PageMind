@@ -180,7 +180,13 @@ async def init_db() -> None:
                 chapter_id  INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
                 para_index  INTEGER NOT NULL,
                 para_hash   TEXT NOT NULL,
-                text        TEXT NOT NULL
+                text        TEXT NOT NULL,
+                block_type  TEXT NOT NULL DEFAULT 'paragraph',
+                block_level INTEGER,
+                list_kind   TEXT,
+                list_marker TEXT,
+                label       TEXT,
+                source_page INTEGER
             );
 
             CREATE TABLE IF NOT EXISTS ai_cache (
@@ -210,6 +216,20 @@ async def init_db() -> None:
                 embedding float[1536]
             );
         """)
+
+        columns = await (await db.execute("PRAGMA table_info(paragraphs)")).fetchall()
+        existing_columns = {row[1] for row in columns}
+        semantic_columns = {
+            "block_type": "TEXT NOT NULL DEFAULT 'paragraph'",
+            "block_level": "INTEGER",
+            "list_kind": "TEXT",
+            "list_marker": "TEXT",
+            "label": "TEXT",
+            "source_page": "INTEGER",
+        }
+        for name, definition in semantic_columns.items():
+            if name not in existing_columns:
+                await db.execute(f"ALTER TABLE paragraphs ADD COLUMN {name} {definition}")
         await db.commit()
 
         # ── Safe migrations for existing databases ──────────────────────────
@@ -231,12 +251,14 @@ async def init_db() -> None:
 # ─── Books ────────────────────────────────────────────────────────────────────
 
 async def insert_book(db: aiosqlite.Connection, title: str, author: Optional[str],
-                      file_path: str, cover_url: Optional[str] = None) -> int:
+                      file_path: str, cover_url: Optional[str] = None,
+                      commit: bool = True) -> int:
     cur = await db.execute(
         "INSERT INTO books (title, author, file_path, cover_url) VALUES (?,?,?,?)",
         (title, author, file_path, cover_url),
     )
-    await db.commit()
+    if commit:
+        await db.commit()
     return cur.lastrowid
 
 
@@ -472,9 +494,24 @@ async def insert_paragraphs(db: aiosqlite.Connection, book_id: int,
                              commit: bool = True) -> None:
     """Bulk-insert parsed paragraph chunks for a chapter."""
     await db.executemany(
-        "INSERT INTO paragraphs (book_id, chapter_id, para_index, para_hash, text) VALUES (?,?,?,?,?)",
+        """INSERT INTO paragraphs
+           (book_id, chapter_id, para_index, para_hash, text, block_type,
+            block_level, list_kind, list_marker, label, source_page)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
         [
-            (book_id, chapter_id, p["index"], p["para_hash"], p["text"])
+            (
+                book_id,
+                chapter_id,
+                p["index"],
+                p["para_hash"],
+                p["text"],
+                p.get("type", "paragraph"),
+                p.get("level"),
+                p.get("list_kind"),
+                p.get("marker"),
+                p.get("label"),
+                p.get("page"),
+            )
             for p in paragraphs
         ],
     )

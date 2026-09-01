@@ -116,15 +116,65 @@ def to_media_block(item: dict, request: Request) -> dict:
     }
 
 
-def build_content_blocks(paragraphs: list[dict], media: list[dict], request: Request) -> list[dict]:
+def to_paragraph_record(row: dict) -> dict:
+    return {
+        "index": row["para_index"],
+        "para_hash": row["para_hash"],
+        "text": row["text"],
+        "type": row.get("block_type") or "paragraph",
+        "level": row.get("block_level"),
+        "kind": row.get("list_kind"),
+        "marker": row.get("list_marker"),
+        "label": row.get("label"),
+        "source_page": row.get("source_page"),
+    }
+
+
+def to_text_block(row: dict) -> dict:
+    block_type = row.get("block_type") or "paragraph"
+    block = {
+        "type": block_type,
+        "index": row["para_index"],
+        "para_hash": row["para_hash"],
+        "text": row["text"],
+        "source_page": row.get("source_page"),
+    }
+    if block_type == "heading":
+        block["level"] = row.get("block_level")
+    elif block_type == "list_item":
+        block.update(
+            kind=row.get("list_kind"),
+            marker=row.get("list_marker"),
+            level=row.get("block_level"),
+        )
+    elif block_type == "definition":
+        block["label"] = row.get("label")
+    return block
+
+
+def group_list_blocks(blocks: list[dict]) -> list[dict]:
+    grouped = []
+    for block in blocks:
+        if block["type"] == "list_item":
+            if not grouped or grouped[-1]["type"] != "list":
+                grouped.append({"type": "list", "items": []})
+            grouped[-1]["items"].append(
+                {key: value for key, value in block.items() if key != "type"}
+            )
+        else:
+            grouped.append(block)
+    return grouped
+
+
+def build_content_blocks(text_blocks: list[dict], media: list[dict], request: Request) -> list[dict]:
     by_anchor: dict[int, list[dict]] = defaultdict(list)
     for item in media:
         by_anchor[item["after_para_index"]].append(item)
     blocks = [to_media_block(item, request) for item in by_anchor.pop(-1, [])]
-    for paragraph in paragraphs:
-        blocks.append({"type": "paragraph", **paragraph})
-        blocks.extend(to_media_block(item, request) for item in by_anchor.pop(paragraph["index"], []))
-    return blocks
+    for block in text_blocks:
+        blocks.append(block)
+        blocks.extend(to_media_block(item, request) for item in by_anchor.pop(block["index"], []))
+    return group_list_blocks(blocks)
 
 
 def restore_book_media_from_backup(book_id: int, temp_root: Path) -> None:
@@ -175,46 +225,62 @@ async def upload_book(background_tasks: BackgroundTasks, file: UploadFile = File
     content = await file.read()
     # Save PDF to disk
     file_path = build_upload_book_path(filename)
-    with open(file_path, "wb") as f:
-        f.write(content)
+    try:
+        with open(file_path, "wb") as f:
+            f.write(content)
 
-    with tempfile.TemporaryDirectory(dir=STORAGE_PATH) as temp_dir:
-        # Extract metadata + chapters
-        meta = pdf_parser.detect_title_author(file_path)
-        chapters = pdf_parser.extract_chapters(file_path, media_output_dir=temp_dir)
-
-        if not chapters:
-            os.remove(file_path)
-            raise HTTPException(
-                status_code=400,
-                detail="Failed to parse text from the uploaded document. The file may be empty or encrypted."
+        with tempfile.TemporaryDirectory(dir=STORAGE_PATH) as temp_dir:
+            meta = pdf_parser.detect_title_author(file_path)
+            chapters = pdf_parser.extract_chapters(
+                file_path,
+                media_output_dir=temp_dir,
+                structured_text=True,
             )
 
-        book_id = await database.insert_book(
-            db,
-            title=meta["title"],
-            author=meta["author"],
-            file_path=str(file_path),
-        )
-        await database.insert_chapters(db, book_id, chapters)
+            if not chapters:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Failed to parse text from the uploaded document. The file may be empty or encrypted."
+                )
 
-        # Extract and store paragraph chunks with hashes for each chapter
-        chapter_rows = await database.list_chapters(db, book_id)
-        for ch_row, ch_data in zip(chapter_rows, chapters):
-            paras = pdf_parser.extract_paragraphs(ch_data["text_content"])
-            if paras:
-                await database.insert_paragraphs(db, book_id, ch_row["id"], paras)
+            try:
+                await db.execute("BEGIN")
+                book_id = await database.insert_book(
+                    db,
+                    title=meta["title"],
+                    author=meta["author"],
+                    file_path=str(file_path),
+                    commit=False,
+                )
+                await database.insert_chapters(db, book_id, chapters, commit=False)
 
-        try:
-            for chapter_id, media in finalize_book_media(
-                Path(PDF_MEDIA_DIR), book_id, chapter_rows, chapters, Path(temp_dir)
-            ):
-                if media:
-                    await database.insert_chapter_media(db, book_id, chapter_id, media)
-        except Exception:
-            log.exception("PDF media finalization failed for uploaded book %s", book_id)
-            await database.delete_chapter_media(db, book_id)
-            remove_book_media(Path(PDF_MEDIA_DIR), book_id)
+                chapter_rows = await database.list_chapters(db, book_id)
+                for ch_row, ch_data in zip(chapter_rows, chapters):
+                    paragraphs = ch_data.get("blocks") or pdf_parser.extract_paragraphs(
+                        ch_data["text_content"]
+                    )
+                    if paragraphs:
+                        await database.insert_paragraphs(
+                            db, book_id, ch_row["id"], paragraphs, commit=False
+                        )
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+
+            try:
+                for chapter_id, media in finalize_book_media(
+                    Path(PDF_MEDIA_DIR), book_id, chapter_rows, chapters, Path(temp_dir)
+                ):
+                    if media:
+                        await database.insert_chapter_media(db, book_id, chapter_id, media)
+            except Exception:
+                log.exception("PDF media finalization failed for uploaded book %s", book_id)
+                await database.delete_chapter_media(db, book_id)
+                remove_book_media(Path(PDF_MEDIA_DIR), book_id)
+    except Exception:
+        file_path.unlink(missing_ok=True)
+        raise
 
     # Auto-index paragraphs in background for RAG vector search
     background_tasks.add_task(rag.auto_index_book_background, book_id)
@@ -282,14 +348,8 @@ async def get_chapter_text(book_id: int, chapter_num: int, request: Request, db=
         
     paragraphs = await database.list_paragraphs(db, book_id, chapter["id"])
     
-    paragraph_records = [
-        {
-            "index": p["para_index"],
-            "para_hash": p["para_hash"],
-            "text": p["text"],
-        }
-        for p in paragraphs
-    ]
+    paragraph_records = [to_paragraph_record(paragraph) for paragraph in paragraphs]
+    text_blocks = [to_text_block(paragraph) for paragraph in paragraphs]
     media = await database.list_chapter_media(db, book_id, chapter["id"])
 
     return {
@@ -299,7 +359,7 @@ async def get_chapter_text(book_id: int, chapter_num: int, request: Request, db=
         "text_content": chapter["text_content"],
         "paragraphs": paragraph_records,
         "word_count": chapter["word_count"],
-        "content_blocks": build_content_blocks(paragraph_records, media, request),
+        "content_blocks": build_content_blocks(text_blocks, media, request),
     }
 
 

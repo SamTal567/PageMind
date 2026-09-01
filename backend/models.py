@@ -3,7 +3,7 @@ PageMind — Pydantic request/response models.
 All models correspond to FastAPI route contracts.
 """
 from __future__ import annotations
-from typing import Optional, List, Any, Literal, Union
+from typing import Annotated, Optional, List, Any, Literal, Union
 from pydantic import BaseModel, Field
 
 
@@ -49,20 +49,115 @@ class ParagraphRecord(BaseModel):
     index: int
     para_hash: str
     text: str
+    type: Literal[
+        "heading", "paragraph", "list_item", "definition", "quote", "code", "scene_break"
+    ] = "paragraph"
+    level: Optional[int] = Field(default=None, ge=0)
+    kind: Optional[Literal["ordered", "unordered"]] = None
+    marker: Optional[str] = None
+    label: Optional[str] = None
+    source_page: Optional[int] = Field(default=None, ge=1)
 
 
-class ParagraphContentBlock(ParagraphRecord):
+class HeadingContentBlock(BaseModel):
+    type: Literal["heading"]
+    index: int
+    para_hash: str
+    text: str
+    level: Literal[2, 3]
+    source_page: Optional[int] = Field(default=None, ge=1)
+
+
+class ParagraphContentBlock(BaseModel):
     type: Literal["paragraph"] = "paragraph"
+    index: int
+    para_hash: str
+    text: str
+    source_page: Optional[int] = Field(default=None, ge=1)
 
 
-class MediaContentBlock(BaseModel):
-    type: Literal["image", "table"]
+class ListItemRecord(BaseModel):
+    index: int
+    para_hash: str
+    text: str
+    kind: Literal["ordered", "unordered"]
+    marker: str
+    level: int = Field(ge=0)
+    source_page: Optional[int] = Field(default=None, ge=1)
+
+
+class ListContentBlock(BaseModel):
+    type: Literal["list"]
+    items: list[ListItemRecord]
+
+
+class DefinitionContentBlock(BaseModel):
+    type: Literal["definition"]
+    index: int
+    para_hash: str
+    text: str
+    label: Optional[str] = None
+    source_page: Optional[int] = Field(default=None, ge=1)
+
+
+class QuoteContentBlock(BaseModel):
+    type: Literal["quote"]
+    index: int
+    para_hash: str
+    text: str
+    source_page: Optional[int] = Field(default=None, ge=1)
+
+
+class CodeContentBlock(BaseModel):
+    type: Literal["code"]
+    index: int
+    para_hash: str
+    text: str
+    source_page: Optional[int] = Field(default=None, ge=1)
+
+
+class SceneBreakContentBlock(BaseModel):
+    type: Literal["scene_break"]
+    index: int
+    para_hash: str
+    text: str
+    source_page: Optional[int] = Field(default=None, ge=1)
+
+
+class ImageContentBlock(BaseModel):
+    type: Literal["image"]
     id: int
-    source_page: int
+    source_page: int = Field(ge=1)
     url: str
     width: int
     height: int
     caption: Optional[str] = None
+
+
+class TableContentBlock(BaseModel):
+    type: Literal["table"]
+    id: int
+    source_page: int = Field(ge=1)
+    url: str
+    width: int
+    height: int
+    caption: Optional[str] = None
+
+
+ContentBlock = Annotated[
+    Union[
+        HeadingContentBlock,
+        ParagraphContentBlock,
+        ListContentBlock,
+        DefinitionContentBlock,
+        QuoteContentBlock,
+        CodeContentBlock,
+        SceneBreakContentBlock,
+        ImageContentBlock,
+        TableContentBlock,
+    ],
+    Field(discriminator="type"),
+]
 
 
 class ChapterTextResponse(BaseModel):
@@ -72,7 +167,7 @@ class ChapterTextResponse(BaseModel):
     text_content: str
     paragraphs: list[ParagraphRecord]
     word_count: int
-    content_blocks: list[Union[ParagraphContentBlock, MediaContentBlock]] = Field(default_factory=list)
+    content_blocks: list[ContentBlock] = Field(default_factory=list)
 
 
 # ─── Highlights ──────────────────────────────────────────────────────────────
