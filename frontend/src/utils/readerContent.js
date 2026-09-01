@@ -38,23 +38,25 @@ export function getReadingAnchors(block) {
 export function buildNestedListTree(items = []) {
   const roots = []
   const stack = []
-  let previousSourceLevel = null
-  let previousRenderedLevel = 0
+  const renderedLevelBySource = new Map()
 
   items.forEach((item) => {
     const sourceLevel = Number.isInteger(item.level) ? Math.max(0, item.level) : 0
-    let level = 0
-    if (previousSourceLevel !== null) {
-      if (sourceLevel > previousSourceLevel) {
-        level = previousRenderedLevel + 1
-      } else if (sourceLevel === previousSourceLevel) {
-        level = previousRenderedLevel
-      } else {
-        level = Math.max(0, previousRenderedLevel - (previousSourceLevel - sourceLevel))
+    let level = renderedLevelBySource.get(sourceLevel)
+    if (level === undefined) {
+      let nearestSourceLevel = -1
+      let nearestRenderedLevel = -1
+      for (const [knownSourceLevel, knownRenderedLevel] of renderedLevelBySource) {
+        if (knownSourceLevel < sourceLevel && knownSourceLevel > nearestSourceLevel) {
+          nearestSourceLevel = knownSourceLevel
+          nearestRenderedLevel = knownRenderedLevel
+        }
       }
+      level = nearestRenderedLevel + 1
     }
     level = Math.min(level, stack.length)
     if (level > 0 && !stack[level - 1]?.items.at(-1)) level = 0
+    renderedLevelBySource.set(sourceLevel, level)
 
     stack.length = level + 1
     let list = stack[level]
@@ -69,8 +71,6 @@ export function buildNestedListTree(items = []) {
     }
 
     list.items.push({ value: item, children: [] })
-    previousSourceLevel = sourceLevel
-    previousRenderedLevel = level
   })
 
   return roots

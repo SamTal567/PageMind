@@ -67,9 +67,10 @@ function toParagraphFallback(block) {
 function normalizeContentBlock(block) {
   if (isParagraphBlock(block) || isMediaBlock(block)) return block
   if (block?.type === 'list') {
-    return Array.isArray(block.items) && block.items.length > 0 && block.items.every(isListItem)
-      ? block
-      : null
+    if (Array.isArray(block.items) && block.items.length > 0 && block.items.every(isListItem)) {
+      return block
+    }
+    return toParagraphFallback(block)
   }
   if (isSemanticBlock(block)) return block
   if (block?.type === 'image' || block?.type === 'table') return null

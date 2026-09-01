@@ -175,3 +175,25 @@ test('builds valid nested lists while clamping unavailable source levels', () =>
     },
   ])
 })
+
+test('keeps a shallower source level nested after an earlier level jump was clamped', () => {
+  const root = { para_hash: 'root', kind: 'unordered', level: 0 }
+  const jumped = { para_hash: 'jumped', kind: 'unordered', level: 2 }
+  const shallower = { para_hash: 'shallower', kind: 'unordered', level: 1 }
+
+  assert.deepEqual(buildNestedListTree([root, jumped, shallower]), [
+    {
+      kind: 'unordered',
+      items: [{
+        value: root,
+        children: [{
+          kind: 'unordered',
+          items: [
+            { value: jumped, children: [] },
+            { value: shallower, children: [] },
+          ],
+        }],
+      }],
+    },
+  ])
+})

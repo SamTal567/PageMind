@@ -54,6 +54,27 @@ test('falls back from malformed semantic metadata without discarding usable text
   ])
 })
 
+test('falls back from a malformed grouped list when the block has readable text', () => {
+  const blocks = normalizeContentBlocks({
+    content_blocks: [{
+      type: 'list',
+      index: 4,
+      para_hash: 'recover',
+      text: 'Readable list fallback',
+      source_page: 3,
+      items: [],
+    }],
+  }, 1)
+
+  assert.deepEqual(blocks, [{
+    type: 'paragraph',
+    index: 4,
+    para_hash: 'recover',
+    text: 'Readable list fallback',
+    source_page: 3,
+  }])
+})
+
 test('ignores an unknown block type without removing adjacent paragraphs', () => {
   const blocks = normalizeContentBlocks({
     content_blocks: [
