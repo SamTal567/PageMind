@@ -1,12 +1,12 @@
 import React, { useRef, useEffect } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 
-import AnnotatedParagraph from './AnnotatedParagraph'
 import InlineVisual from './InlineVisual'
 import PdfMediaBlock from './PdfMediaBlock'
-import { applyHighlights } from '../../hooks/useHighlights'
+import StructuredTextBlock from './StructuredTextBlock'
 import { useReaderStore } from '../../store'
 import {
+  estimateContentBlockSize,
   findFirstVisibleParagraphIndex,
   getContentBlockKey,
   resolveReadingPosition,
@@ -57,12 +57,7 @@ export default function ReaderContent({
     count: blocksToRender.length,
     getScrollElement: () => containerRef.current,
     getItemKey: (index) => getContentBlockKey(blocksToRender[index], index),
-    estimateSize: (index) => {
-      const block = blocksToRender[index]
-      if (block.type === 'paragraph') return 150
-      const ratio = block.height / block.width
-      return Math.min(700, Math.max(160, 720 * ratio)) + 48
-    },
+    estimateSize: (index) => estimateContentBlockSize(blocksToRender[index]),
     overscan: 5,
   })
 
@@ -73,12 +68,33 @@ export default function ReaderContent({
 
     const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
     const saved = localStorage.getItem(scrollKey)
-    const targetIndex = resolveReadingPosition(saved, blocksToRender)
-    if (targetIndex === null) return
+    const resolved = resolveReadingPosition(saved, blocksToRender)
+    if (resolved === null) return
+    let firstFrameId = null
+    let secondFrameId = null
     const timeoutId = setTimeout(() => {
-      virtualizer.scrollToIndex(targetIndex, { align: 'start' })
+      virtualizer.scrollToIndex(resolved.blockIndex, { align: 'start' })
+      if (!resolved.childHash) return
+
+      firstFrameId = requestAnimationFrame(() => {
+        virtualizer.measure()
+        secondFrameId = requestAnimationFrame(() => {
+          const el = containerRef.current
+          if (!el) return
+          const anchor = Array.from(el.querySelectorAll('[data-reading-anchor]'))
+            .find((node) => node.dataset.paraHash === resolved.childHash)
+          if (!anchor) return
+
+          const offset = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top
+          if (Number.isFinite(offset)) el.scrollTop += offset
+        })
+      })
     }, 50)
-    return () => clearTimeout(timeoutId)
+    return () => {
+      clearTimeout(timeoutId)
+      if (firstFrameId !== null) cancelAnimationFrame(firstFrameId)
+      if (secondFrameId !== null) cancelAnimationFrame(secondFrameId)
+    }
   }, [bookId, currentChapter, chapterLoading, chapterText, chapterBlocks, chapterParagraphs, virtualizer])
 
   // 2. Save scroll position debounced on scroll event
@@ -98,10 +114,28 @@ export default function ReaderContent({
           el.scrollTop + el.clientHeight,
         )
         if (visibleIndex !== null) {
+          const block = blocksToRender[visibleIndex]
+          let readingAnchor = block
+
+          if (block.type === 'list') {
+            const containerBounds = el.getBoundingClientRect()
+            const blockElement = Array.from(el.querySelectorAll('[data-index]'))
+              .find((node) => node.dataset.index === String(visibleIndex))
+            const visibleChild = Array.from(blockElement?.querySelectorAll('[data-reading-anchor]') ?? [])
+              .find((node) => {
+                const bounds = node.getBoundingClientRect()
+                return bounds.bottom > containerBounds.top && bounds.top < containerBounds.bottom
+              })
+            readingAnchor = block.items.find(
+              (item) => item.para_hash === visibleChild?.dataset.paraHash,
+            )
+          }
+
+          if (!readingAnchor) return
           const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
           localStorage.setItem(
             scrollKey,
-            serializeReadingPosition(blocksToRender[visibleIndex], visibleIndex),
+            serializeReadingPosition(readingAnchor, visibleIndex),
           )
         }
       }, 300)
@@ -172,18 +206,17 @@ export default function ReaderContent({
                     transform: `translateY(${virtualItem.start}px)`,
                   }}
                 >
-                  {block.type === 'paragraph' ? (
-                    <AnnotatedParagraph
-                      paraHash={block.para_hash}
+                  {block.type === 'image' || block.type === 'table' ? (
+                    <PdfMediaBlock block={block} />
+                  ) : (
+                    <StructuredTextBlock
+                      block={block}
+                      highlights={highlights}
+                      annotationMap={annotationMap}
                       bookId={bookId}
                       chapterId={currentChapter}
-                      annotation={annotationMap[block.para_hash]}
                       onAnnotationSaved={refreshAnnotations}
-                    >
-                      <p>{applyHighlights(block.text, highlights)}</p>
-                    </AnnotatedParagraph>
-                  ) : (
-                    <PdfMediaBlock block={block} />
+                    />
                   )}
                   
                   {/* ⏸️ Scene Visualizer paused — inline images disabled.

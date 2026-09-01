@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  buildNestedListTree,
+  estimateContentBlockSize,
   findFirstVisibleParagraphIndex,
   getContentBlockKey,
   getPdfMediaFrameStyle,
+  getReadingAnchors,
   resolveReadingPosition,
   serializeReadingPosition,
 } from './readerContent.js'
@@ -38,6 +41,20 @@ test('keeps repeated paragraph hashes unique by paragraph index', () => {
   assert.notEqual(first, repeated)
 })
 
+test('keeps semantic and compound block keys stable when surrounding positions change', () => {
+  const heading = { type: 'heading', index: 4, para_hash: 'heading-a' }
+  const list = {
+    type: 'list',
+    items: [
+      { index: 5, para_hash: 'item-a' },
+      { index: 6, para_hash: 'item-b' },
+    ],
+  }
+
+  assert.equal(getContentBlockKey(heading, 2), getContentBlockKey(heading, 8))
+  assert.equal(getContentBlockKey(list, 3), getContentBlockKey(list, 9))
+})
+
 test('saves the first actually visible paragraph instead of an overscanned item', () => {
   const blocks = [
     { type: 'paragraph', index: 0, para_hash: 'above' },
@@ -66,7 +83,7 @@ test('restores a stable paragraph after media shifts its block index', () => {
     { type: 'paragraph', index: 1, para_hash: 'saved' },
   ]
 
-  assert.equal(resolveReadingPosition(saved, after), 3)
+  assert.deepEqual(resolveReadingPosition(saved, after), { blockIndex: 3, childHash: null })
 })
 
 test('uses paragraph index fallback and migrates legacy numeric block positions', () => {
@@ -79,6 +96,82 @@ test('uses paragraph index fallback and migrates legacy numeric block positions'
   ]
   const missingHash = JSON.stringify({ version: 2, paraHash: 'gone', paraIndex: 4 })
 
-  assert.equal(resolveReadingPosition(missingHash, blocks), 3)
-  assert.equal(resolveReadingPosition('2', blocks), 3)
+  assert.deepEqual(resolveReadingPosition(missingHash, blocks), { blockIndex: 3, childHash: null })
+  assert.deepEqual(resolveReadingPosition('2', blocks), { blockIndex: 3, childHash: null })
+})
+
+test('restores a version-2 position to the matching child inside a compound list', () => {
+  const blocks = [
+    { type: 'heading', index: 0, para_hash: 'heading-a', text: 'Heading', level: 2 },
+    {
+      type: 'list',
+      items: [
+        { index: 1, para_hash: 'item-a', text: 'A', kind: 'unordered', level: 0 },
+        { index: 2, para_hash: 'item-b', text: 'B', kind: 'unordered', level: 1 },
+      ],
+    },
+  ]
+
+  assert.deepEqual(resolveReadingPosition(
+    JSON.stringify({ version: 2, paraHash: 'item-b', paraIndex: 2 }),
+    blocks,
+  ), { blockIndex: 1, childHash: 'item-b' })
+})
+
+test('exposes list children and single-block hashes as reading anchors', () => {
+  const items = [{ index: 1, para_hash: 'item-a' }, { index: 2, para_hash: 'item-b' }]
+
+  assert.deepEqual(getReadingAnchors({ type: 'list', items }), items)
+  assert.deepEqual(getReadingAnchors({ type: 'heading', para_hash: 'heading-a' }), [
+    { type: 'heading', para_hash: 'heading-a' },
+  ])
+  assert.deepEqual(getReadingAnchors({ type: 'image', id: 3 }), [])
+})
+
+test('estimates a finite positive virtualizer size for every content block type', () => {
+  const fixtures = [
+    { type: 'paragraph', text: 'Body' },
+    { type: 'heading', text: 'Heading', level: 2 },
+    { type: 'list', items: [{ text: 'Item' }, { text: 'Nested item' }] },
+    { type: 'definition', label: 'Term', text: 'Meaning' },
+    { type: 'quote', text: 'Quote' },
+    { type: 'code', text: 'const value = 1' },
+    { type: 'scene_break', text: '* * *' },
+    { type: 'image', width: 800, height: 400 },
+    { type: 'table', width: 600, height: 900 },
+  ]
+
+  for (const block of fixtures) {
+    const size = estimateContentBlockSize(block)
+    assert.equal(Number.isFinite(size), true, `${block.type} size must be finite`)
+    assert.equal(size > 0, true, `${block.type} size must be positive`)
+  }
+})
+
+test('builds valid nested lists while clamping unavailable source levels', () => {
+  const first = { para_hash: 'first', kind: 'unordered', level: 1 }
+  const second = { para_hash: 'second', kind: 'unordered', level: 1 }
+  const nested = { para_hash: 'nested', kind: 'ordered', level: 4 }
+  const nestedPeer = { para_hash: 'nested-peer', kind: 'ordered', level: 4 }
+  const last = { para_hash: 'last', kind: 'unordered', level: 0 }
+
+  assert.deepEqual(buildNestedListTree([first, second, nested, nestedPeer, last]), [
+    {
+      kind: 'unordered',
+      items: [
+        { value: first, children: [] },
+        {
+          value: second,
+          children: [{
+            kind: 'ordered',
+            items: [
+              { value: nested, children: [] },
+              { value: nestedPeer, children: [] },
+            ],
+          }],
+        },
+        { value: last, children: [] },
+      ],
+    },
+  ])
 })

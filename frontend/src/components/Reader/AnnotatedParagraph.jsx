@@ -15,6 +15,7 @@ export default function AnnotatedParagraph({
   chapterId,
   annotation,
   onAnnotationSaved,
+  passageText,
 }) {
   const openModal = useUiStore((s) => s.openModal)
   const addToast = useUiStore((s) => s.addToast)
@@ -22,6 +23,7 @@ export default function AnnotatedParagraph({
 
   // Extract raw string representation of children for context preview
   const getRawText = () => {
+    if (typeof passageText === 'string') return passageText
     if (typeof children === 'string') return children
     if (Array.isArray(children)) {
       return children.map((c) => (typeof c === 'string' ? c : c?.props?.children || '')).join('')
@@ -37,7 +39,7 @@ export default function AnnotatedParagraph({
       noteText: annotation?.note_text,
       emojis: annotation?.emojis,
     })
-  }, [openModal, paraHash, annotation, children])
+  }, [openModal, paraHash, annotation, children, passageText])
 
   const handleDeleteAnnotation = useCallback(async (e) => {
     if (e) e.stopPropagation()
@@ -67,6 +69,7 @@ export default function AnnotatedParagraph({
   return (
     <div
       className={styles.paraWrap}
+      data-reading-anchor
       data-para-hash={paraHash}
       onContextMenu={handleOpenAnnotation}
       onTouchStart={onTouchStart}
