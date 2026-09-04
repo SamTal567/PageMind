@@ -7,7 +7,9 @@ import {
   getContentBlockKey,
   getPdfMediaFrameStyle,
   getReadingAnchors,
+  readSavedChapter,
   resolveReadingPosition,
+  saveCurrentChapter,
   serializeReadingPosition,
 } from './readerContent.js'
 
@@ -196,4 +198,32 @@ test('keeps a shallower source level nested after an earlier level jump was clam
       }],
     },
   ])
+})
+
+test('saves and restores the current chapter independently for each book', () => {
+  const values = new Map()
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  }
+
+  saveCurrentChapter(storage, 7, 2)
+  saveCurrentChapter(storage, 9, 5)
+
+  assert.equal(readSavedChapter(storage, 7), 2)
+  assert.equal(readSavedChapter(storage, 9), 5)
+})
+
+test('falls back to chapter one for invalid saved chapter values', () => {
+  const values = new Map([
+    ['pm_chapter_7', '0'],
+    ['pm_chapter_8', 'not-a-number'],
+    ['pm_chapter_9', '13'],
+  ])
+  const storage = { getItem: (key) => values.get(key) ?? null }
+
+  assert.equal(readSavedChapter(storage, 7, 12), 1)
+  assert.equal(readSavedChapter(storage, 8, 12), 1)
+  assert.equal(readSavedChapter(storage, 9, 12), 1)
+  assert.equal(readSavedChapter(storage, 10, 12), 1)
 })

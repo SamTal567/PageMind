@@ -35,6 +35,17 @@ export function getReadingAnchors(block) {
   return block?.para_hash ? [block] : []
 }
 
+export function readSavedChapter(storage, bookId, totalChapters = Number.POSITIVE_INFINITY) {
+  const value = Number(storage?.getItem?.(`pm_chapter_${bookId}`))
+  if (!Number.isInteger(value) || value < 1 || value > totalChapters) return 1
+  return value
+}
+
+export function saveCurrentChapter(storage, bookId, chapter) {
+  if (!Number.isInteger(chapter) || chapter < 1) return
+  storage?.setItem?.(`pm_chapter_${bookId}`, String(chapter))
+}
+
 export function buildNestedListTree(items = []) {
   const roots = []
   const stack = []

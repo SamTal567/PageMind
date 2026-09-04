@@ -25,12 +25,13 @@ import Gallery from '../Gallery'
 import ReaderHeader from './ReaderHeader'
 import ReaderContent from './ReaderContent'
 import ReaderFooter from './ReaderFooter'
+import { readSavedChapter, saveCurrentChapter } from '../../utils/readerContent'
 import styles from './Reader.module.css'
 
 export default function Reader() {
   const { bookId } = useParams()
   const { currentBook, setCurrentBook, isLoading, error } = useBookStore()
-  const { isSidebarOpen, toggleSidebar, currentChapter, readingMode, setReadingMode } = useReaderStore()
+  const { isSidebarOpen, toggleSidebar, currentChapter, readingMode, setCurrentChapter, setReadingMode } = useReaderStore()
   const { isChatOpen, isWordDeckOpen, toggleWordDeck, activeModal, modalPayload, openModal, closeModal } = useUiStore()
   const { loadWords, openOverlay } = useRsvpStore()
   
@@ -66,6 +67,7 @@ export default function Reader() {
   const chromeTimer = useRef(null)
   const lastScrollY = useRef(0)
   const [toolbarHidden, setToolbarHidden] = useState(false)
+  const restoringChapterRef = useRef(null)
 
   const resetChromeTimer = useCallback(() => {
     setChromeVisible(true)
@@ -131,8 +133,36 @@ export default function Reader() {
 
   useEffect(() => {
     if (!bookId) return
-    listChapters(bookId).then((chs) => setTotalChapters(chs.length)).catch(() => {})
-  }, [bookId])
+    let active = true
+    const restoredChapter = readSavedChapter(window.localStorage, bookId)
+    restoringChapterRef.current = { bookId: String(bookId), chapter: restoredChapter }
+    setCurrentChapter(restoredChapter)
+
+    listChapters(bookId)
+      .then((chs) => {
+        if (!active) return
+        setTotalChapters(chs.length)
+        const boundedChapter = readSavedChapter(window.localStorage, bookId, chs.length)
+        if (boundedChapter !== restoredChapter) {
+          restoringChapterRef.current = { bookId: String(bookId), chapter: boundedChapter }
+          setCurrentChapter(boundedChapter)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [bookId, setCurrentChapter])
+
+  useEffect(() => {
+    if (!bookId) return
+    const restoring = restoringChapterRef.current
+    if (restoring?.bookId === String(bookId)) {
+      if (currentChapter !== restoring.chapter) return
+      restoringChapterRef.current = null
+    }
+    saveCurrentChapter(window.localStorage, bookId, currentChapter)
+  }, [bookId, currentChapter])
 
   // Check bookmark status
   useEffect(() => {
