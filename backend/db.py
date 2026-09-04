@@ -344,7 +344,7 @@ async def insert_chapters(db: aiosqlite.Connection, book_id: int, chapters: list
         "INSERT INTO chapters (book_id, number, title, start_page, text_content, word_count) VALUES (?,?,?,?,?,?)",
         [
             (book_id, ch["number"], ch.get("title"), ch["start_page"],
-             ch["text_content"], len(ch["text_content"].split()))
+             ch["text_content"], ch.get("word_count", len(ch["text_content"].split())))
             for ch in chapters
         ],
     )

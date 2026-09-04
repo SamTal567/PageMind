@@ -36,6 +36,7 @@ from pdf_media import MediaBudget, extract_page_media
 from structured_content import (
     LayoutLine,
     PageFragment,
+    _marker_parts,
     blocks_to_text,
     extract_chapter_blocks,
     normalize_layout_text,
@@ -534,6 +535,108 @@ def _make_fragment(
     )
 
 
+def _recover_structured_bookmark_lines(
+    raw_lines: List[LayoutLine],
+    surviving_lines: List[LayoutLine],
+    *,
+    page_height: float,
+    body_size: float,
+    heading_levels: Dict[str, int],
+) -> List[LayoutLine]:
+    """Restore large top-of-page bookmark headings removed by legacy filtering."""
+    if not heading_levels:
+        return surviving_lines
+
+    present = {
+        normalize_layout_text(_sanitize_text(line.text))
+        for line in surviving_lines
+    }
+    recovered = []
+    for line in raw_lines:
+        text = _sanitize_text(line.text).strip()
+        normalized = normalize_layout_text(text)
+        if (
+            line.y >= page_height * 0.08
+            or line.size < body_size * 1.35
+            or normalized not in heading_levels
+            or normalized in present
+        ):
+            continue
+        recovered.append(
+            LayoutLine(
+                page=line.page,
+                y=line.y,
+                x=line.x,
+                width=line.width,
+                text=text,
+                size=line.size,
+                font=line.font,
+                flags=line.flags,
+                source_ordinal=line.source_ordinal,
+            )
+        )
+        present.add(normalized)
+
+    return sorted(
+        [*surviving_lines, *recovered],
+        key=lambda line: (line.y, line.x, line.source_ordinal),
+    )
+
+
+def _recover_structured_list_lines(
+    raw_lines: List[LayoutLine],
+    surviving_lines: List[LayoutLine],
+    *,
+    page_height: float,
+    body_size: float,
+) -> List[LayoutLine]:
+    """Restore a top-zone list marker only when its hanging continuation survived."""
+    surviving_by_ordinal = {
+        line.source_ordinal: line for line in surviving_lines
+    }
+    recovered = []
+    tolerance = body_size * 0.6
+    for index, line in enumerate(raw_lines[:-1]):
+        text = _sanitize_text(line.text).strip()
+        candidate = LayoutLine(
+            page=line.page,
+            y=line.y,
+            x=line.x,
+            width=line.width,
+            text=text,
+            size=line.size,
+            font=line.font,
+            flags=line.flags,
+            source_ordinal=line.source_ordinal,
+        )
+        marker = _marker_parts(candidate)
+        following = surviving_by_ordinal.get(raw_lines[index + 1].source_ordinal)
+        if (
+            line.source_ordinal in surviving_by_ordinal
+            or line.y >= page_height * 0.08
+            or not body_size * 0.8 <= line.size <= body_size * 1.3
+            or marker is None
+            or following is None
+            or following.page != line.page
+            or not 0 < following.y - line.y <= body_size * 2
+            or _marker_parts(following) is not None
+        ):
+            continue
+        marker_text = marker[1]
+        content_indent = line.x + max(
+            body_size, len(marker_text) * body_size * 0.55
+        )
+        if abs(following.x - content_indent) > tolerance:
+            continue
+        recovered.append(candidate)
+        surviving_by_ordinal[line.source_ordinal] = candidate
+
+    return sorted(
+        [*surviving_lines, *recovered],
+        key=lambda line: (line.y, line.x, line.source_ordinal),
+    )
+
+
 def _fallback_paragraph_blocks(text: str, page: int) -> List[Dict[str, Any]]:
     blocks = []
     for raw_paragraph in text.split("\n\n"):
@@ -636,7 +739,7 @@ def extract_chapters(
             if not raw_lines:
                 page_texts[page_num] = ""
                 page_cache[page_num] = {
-                    "lines": [], "layout_lines": [], "left_margin": 0,
+                    "lines": [], "raw_layout_lines": [], "layout_lines": [], "left_margin": 0,
                     "scene_break_ys": [], "width": page_width, "height": page_height,
                 }
                 continue
@@ -646,7 +749,8 @@ def extract_chapters(
             if not lines:
                 page_texts[page_num] = ""
                 page_cache[page_num] = {
-                    "lines": [], "layout_lines": [], "left_margin": 0,
+                    "lines": [], "raw_layout_lines": raw_layout_lines,
+                    "layout_lines": [], "left_margin": 0,
                     "scene_break_ys": [], "width": page_width, "height": page_height,
                 }
                 continue
@@ -665,6 +769,7 @@ def extract_chapters(
             # Cache processed data for Tier 2 reuse
             page_cache[page_num] = {
                 "lines": lines,
+                "raw_layout_lines": raw_layout_lines,
                 "layout_lines": layout_lines,
                 "layout_line_by_repaired_index": layout_line_by_repaired_index,
                 "left_margin": structured_left_margin,
@@ -699,7 +804,7 @@ def extract_chapters(
         except Exception:
             page_texts[page_num] = ""
             page_cache[page_num] = {
-                "lines": [], "layout_lines": [], "left_margin": 0,
+                "lines": [], "raw_layout_lines": [], "layout_lines": [], "left_margin": 0,
                 "scene_break_ys": [], "width": 0, "height": 0,
             }
 
@@ -740,7 +845,9 @@ def extract_chapters(
 
         selected_marker_ids = {id(item) for item in toc_marker_by_page.values()}
 
-        def descendant_heading_levels(marker) -> Dict[str, int]:
+        def descendant_heading_metadata(
+            marker,
+        ) -> tuple[Dict[str, int], Dict[int, Dict[str, int]]]:
             marker_index = next(
                 index for index, item in enumerate(complete_toc) if item is marker
             )
@@ -751,14 +858,16 @@ def extract_chapters(
                 if item[0] > marker[0]:
                     descendants.append(item)
             if not descendants:
-                return {}
+                return {}, {}
             first_depth = descendants[0][0]
-            return {
-                normalize_layout_text(_sanitize_text(item[1])): (
-                    2 if item[0] == first_depth else 3
-                )
-                for item in descendants
-            }
+            levels = {}
+            levels_by_page: Dict[int, Dict[str, int]] = {}
+            for item in descendants:
+                normalized = normalize_layout_text(_sanitize_text(item[1]))
+                level = 2 if item[0] == first_depth else 3
+                levels[normalized] = level
+                levels_by_page.setdefault(item[2], {})[normalized] = level
+            return levels, levels_by_page
 
         current_chap = None
         for page_num in range(len(doc)):
@@ -770,6 +879,12 @@ def extract_chapters(
                     p,
                     "Front Matter" if filtered_hierarchy else f"Section {len(chapters)+1}",
                 )
+                if p in toc_marker_by_page:
+                    heading_levels, heading_levels_by_page = descendant_heading_metadata(
+                        toc_marker_by_page[p]
+                    )
+                else:
+                    heading_levels, heading_levels_by_page = {}, {}
                 current_chap = {
                     "number": len(chapters) + 1,
                     "title": title,
@@ -779,9 +894,8 @@ def extract_chapters(
                     "_page_end_offsets": {},
                     "_heading_positions": {},
                     "_structured_fragments": [],
-                    "_heading_levels": descendant_heading_levels(
-                        toc_marker_by_page[p]
-                    ) if p in toc_marker_by_page else {},
+                    "_heading_levels": heading_levels,
+                    "_heading_levels_by_page": heading_levels_by_page,
                 }
                 next_chapter_key += 1
             page_start_chapter_keys[p] = current_chap["_media_key"]
@@ -789,6 +903,20 @@ def extract_chapters(
                 current_chap["text_content"] += page_texts[page_num] + "\n\n"
             cached = page_cache[page_num]
             owned_lines = list(cached.get("layout_lines", []))
+            if structured_text:
+                owned_lines = _recover_structured_bookmark_lines(
+                    cached.get("raw_layout_lines", []),
+                    owned_lines,
+                    page_height=cached.get("height", 0),
+                    body_size=body_size,
+                    heading_levels=current_chap["_heading_levels_by_page"].get(p, {}),
+                )
+                owned_lines = _recover_structured_list_lines(
+                    cached.get("raw_layout_lines", []),
+                    owned_lines,
+                    page_height=cached.get("height", 0),
+                    body_size=body_size,
+                )
             if p == current_chap["start_page"]:
                 title_key = normalize_layout_text(_sanitize_text(current_chap["title"]))
                 for line_index, line in enumerate(owned_lines):
@@ -1069,6 +1197,7 @@ def extract_chapters(
 
     if structured_text:
         for chapter in chapters:
+            chapter["word_count"] = len(chapter["text_content"].split())
             fragments = chapter.get("_structured_fragments", [])
             blocks = extract_chapter_blocks(
                 fragments,

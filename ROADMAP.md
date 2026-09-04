@@ -96,7 +96,9 @@ If a new AI agent is picking up this project, here is the current state of the c
   - [x] Persist extracted media with validated filesystem finalization/cleanup helpers and isolated SQLite test coverage.
   - [x] Expose ordered mixed content blocks and render them in the virtualized reader without scroll jumps.
   - [x] Complete end-to-end automated and visual verification.
+  - [x] Preserve structured PDF headings, paragraphs, lists, definitions, quotations, code, and scene breaks for new uploads while retaining legacy parser output and stored word counts.
   - Verification: Python 3.12.10 backend suite `54 passed, 1 warning`; portable frontend suite `11 passed`; explicit real-Chrome gate passed in an exactly measured 390px shell with stable paragraph progress across two reloads; Vite production build `209 modules transformed` with zero errors; deterministic desktop/mobile upload-to-reader visual QA passed.
+  - Structured-content verification (September 4, 2026): Python 3.12.10 backend suite `92 passed, 1 warning`; frontend suite `21/21`; deterministic Chrome fixture passed exact `390x844` and `820x1180` shells, contained long-code scrolling, visible list markers, and grouped-list child progress across two reloads; Vite production build transformed `211 modules` with zero errors. An isolated `/books/upload` produced 12 sections, 85,787 stored words, the required Chapter 1 level-2/level-3 headings and `Speed optimized` definition, one consecutive four-item unordered list across source pages 39-40, and 16 ordered media rows; the read-only live book 6 snapshot remained identical before and after. Manual Chrome UI review was not performed.
   - Out of scope: OCR and semantic HTML table reconstruction.
 
 ---
