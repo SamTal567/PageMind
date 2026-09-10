@@ -1,6 +1,13 @@
 """
-PageMind — SQLite database initialisation and CRUD helpers.
-All functions are async (aiosqlite).
+PageMind — SQLite Database Initialization, Extension Loading, and Async CRUD Helpers.
+
+This module is the core persistence layer of PageMind. Key architecture highlights:
+  1. **Async IO**: Built with `aiosqlite` for non-blocking concurrent database transactions.
+  2. **Vector Search**: Dynamically loads the `sqlite-vec` C-extension to enable fast
+     in-database cosine distance vector similarity searches over paragraph embeddings.
+  3. **High Performance**: Enables WAL (Write-Ahead Logging) mode and foreign key constraints.
+  4. **Modular CRUD**: Clean helper functions covering books, chapters, paragraphs, highlights,
+     FSRS spaced-repetition word deck cards, AI cache, chat history, annotations, and quiz scores.
 """
 from __future__ import annotations
 import os
@@ -9,14 +16,35 @@ import aiosqlite
 import sqlite_vec
 from typing import Optional, List
 
+# Target SQLite database path (defaults to ./pagemind.db)
 DB_PATH = os.getenv("DB_PATH", "./pagemind.db")
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Connection Factory & Lifecycle
+# ─────────────────────────────────────────────────────────────────────────────
+
 async def get_db() -> aiosqlite.Connection:
+    """
+    Establish and configure a fresh asynchronous connection to the SQLite database.
+
+    Operations performed on every connection:
+      1. Connects to `DB_PATH` with `check_same_thread=False` for async compatibility.
+      2. Loads the compiled `sqlite-vec` dynamic binary extension to support `docs_vec`.
+      3. Sets `row_factory = aiosqlite.Row` to allow dict-like column access (`row["title"]`).
+      4. Sets `PRAGMA journal_mode=WAL` (Write-Ahead Logging) to allow concurrent reads and writes.
+      5. Sets `PRAGMA foreign_keys=ON` to enforce relational integrity and ON DELETE cascades.
+
+    Returns:
+        aiosqlite.Connection: The initialized connection object.
+    """
     db = await aiosqlite.connect(DB_PATH, check_same_thread=False)
+    # Enable dynamic C-extension loading
     await db.enable_load_extension(True)
     await db.load_extension(sqlite_vec.loadable_path())
     await db.enable_load_extension(False)
+    
+    # Configure row access and SQLite runtime pragmas
     db.row_factory = aiosqlite.Row
     await db.execute("PRAGMA journal_mode=WAL")
     await db.execute("PRAGMA foreign_keys=ON")
@@ -24,15 +52,21 @@ async def get_db() -> aiosqlite.Connection:
 
 
 async def init_db() -> None:
-    """Create all tables if they don't exist."""
+    """
+    Execute initial DDL scripts to create all required tables, indices, and virtual vector tables.
+    Runs automatically during the FastAPI application lifespan startup event.
+    """
     async with aiosqlite.connect(DB_PATH, check_same_thread=False) as db:
+        # Load sqlite-vec extension in setup connection
         await db.enable_load_extension(True)
         await db.load_extension(sqlite_vec.loadable_path())
         await db.enable_load_extension(False)
         await db.execute("PRAGMA journal_mode=WAL")
         await db.execute("PRAGMA foreign_keys=ON")
 
+        # ── Core Relational Schema ──────────────────────────────────────────
         await db.executescript("""
+            -- Books library table
             CREATE TABLE IF NOT EXISTS books (
                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
                 title           TEXT NOT NULL,
@@ -46,6 +80,7 @@ async def init_db() -> None:
                 progress_para   INTEGER NOT NULL DEFAULT 0
             );
 
+            -- Chapters table linked to parent book
             CREATE TABLE IF NOT EXISTS chapters (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id      INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -56,6 +91,23 @@ async def init_db() -> None:
                 word_count   INTEGER NOT NULL DEFAULT 0
             );
 
+            -- Paragraph chunks for fine-grained highlighting, RAG search & visuals
+            CREATE TABLE IF NOT EXISTS paragraphs (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                chapter_id  INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+                para_index  INTEGER NOT NULL,
+                para_hash   TEXT NOT NULL,
+                text        TEXT NOT NULL,
+                block_type  TEXT NOT NULL DEFAULT 'paragraph',
+                block_level INTEGER,
+                list_kind   TEXT,
+                list_marker TEXT,
+                label       TEXT,
+                source_page INTEGER
+            );
+
+            -- Media extracted from source PDF (images and tables)
             CREATE TABLE IF NOT EXISTS chapter_media (
                 id               INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id          INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -72,6 +124,7 @@ async def init_db() -> None:
                 content_hash     TEXT NOT NULL
             );
 
+            -- Text highlights with color coding (yellow=quote, green=word, pink=scene)
             CREATE TABLE IF NOT EXISTS highlights (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id       INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -83,6 +136,7 @@ async def init_db() -> None:
                 created_at    TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
+            -- Flashcards with Free Spaced Repetition Scheduler (FSRS-4.5) parameters
             CREATE TABLE IF NOT EXISTS word_deck (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id       INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -104,6 +158,7 @@ async def init_db() -> None:
                 state         INTEGER NOT NULL DEFAULT 0
             );
 
+            -- User margin notes and emoji reactions on paragraphs
             CREATE TABLE IF NOT EXISTS annotations (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id    INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -114,6 +169,7 @@ async def init_db() -> None:
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
+            -- AI generated scene visuals
             CREATE TABLE IF NOT EXISTS images (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id    INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -124,6 +180,7 @@ async def init_db() -> None:
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
+            -- Character and world wiki gallery cards
             CREATE TABLE IF NOT EXISTS gallery (
                 id               INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id          INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -135,6 +192,7 @@ async def init_db() -> None:
                 created_at       TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
+            -- Quiz score logs and user answer records
             CREATE TABLE IF NOT EXISTS quiz_results (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id      INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -145,6 +203,7 @@ async def init_db() -> None:
                 taken_at     TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
+            -- Cached automated chapter scene visuals
             CREATE TABLE IF NOT EXISTS chapter_visuals (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id      INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -154,6 +213,7 @@ async def init_db() -> None:
                 UNIQUE(book_id, chapter_num)
             );
 
+            -- Bookmarks for reader progress
             CREATE TABLE IF NOT EXISTS bookmarks (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -164,6 +224,7 @@ async def init_db() -> None:
                 UNIQUE(book_id, chapter_num, page_number)
             );
 
+            -- Chatbot conversation memory
             CREATE TABLE IF NOT EXISTS chat_history (
                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
                 book_id         INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -174,21 +235,7 @@ async def init_db() -> None:
                 created_at      TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
-            CREATE TABLE IF NOT EXISTS paragraphs (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                chapter_id  INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
-                para_index  INTEGER NOT NULL,
-                para_hash   TEXT NOT NULL,
-                text        TEXT NOT NULL,
-                block_type  TEXT NOT NULL DEFAULT 'paragraph',
-                block_level INTEGER,
-                list_kind   TEXT,
-                list_marker TEXT,
-                label       TEXT,
-                source_page INTEGER
-            );
-
+            -- Generic key-value cache for expensive AI JSON outputs (quizzes, slang scans)
             CREATE TABLE IF NOT EXISTS ai_cache (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 cache_key     TEXT NOT NULL UNIQUE,
@@ -197,6 +244,7 @@ async def init_db() -> None:
                 created_at    TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
+            -- Performance lookup indices
             CREATE INDEX IF NOT EXISTS idx_paragraphs_hash ON paragraphs(book_id, para_hash);
             CREATE INDEX IF NOT EXISTS idx_annotations_hash ON annotations(book_id, para_hash);
             CREATE INDEX IF NOT EXISTS idx_highlights_chap ON highlights(book_id, chapter_id);
@@ -207,7 +255,8 @@ async def init_db() -> None:
                 ON chapter_media(book_id, content_hash);
         """)
         
-        # Create virtual table for vector embeddings (1536 dim for OpenAI text-embedding-3-small)
+        # ── Vector Search Table (sqlite-vec) ────────────────────────────────
+        # Fixed 1536 dimension float vector table matching standard OpenAI embeddings
         await db.execute("""
             CREATE VIRTUAL TABLE IF NOT EXISTS docs_vec 
             USING vec0(
@@ -232,27 +281,28 @@ async def init_db() -> None:
                 await db.execute(f"ALTER TABLE paragraphs ADD COLUMN {name} {definition}")
         await db.commit()
 
-        # ── Safe migrations for existing databases ──────────────────────────
-        # Add response_json column to ai_cache if it was created without it
+        # ── Non-destructive Schema Migrations ──────────────────────────────
         try:
             await db.execute("ALTER TABLE ai_cache ADD COLUMN response_json TEXT NOT NULL DEFAULT '{}'")
             await db.commit()
         except Exception:
-            pass  # Column already exists
+            pass
 
-        # Add created_at column to gallery if it was created without it
         try:
             await db.execute("ALTER TABLE gallery ADD COLUMN created_at TEXT NOT NULL DEFAULT (datetime('now'))")
             await db.commit()
         except Exception:
-            pass  # Column already exists
+            pass
 
 
-# ─── Books ────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Books Operations
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def insert_book(db: aiosqlite.Connection, title: str, author: Optional[str],
                       file_path: str, cover_url: Optional[str] = None,
                       commit: bool = True) -> int:
+    """Insert a new book record and return its generated ID."""
     cur = await db.execute(
         "INSERT INTO books (title, author, file_path, cover_url) VALUES (?,?,?,?)",
         (title, author, file_path, cover_url),
@@ -263,18 +313,21 @@ async def insert_book(db: aiosqlite.Connection, title: str, author: Optional[str
 
 
 async def list_books(db: aiosqlite.Connection) -> List[dict]:
+    """Retrieve all books sorted newest first."""
     cur = await db.execute("SELECT * FROM books ORDER BY added_at DESC")
     rows = await cur.fetchall()
     return [dict(r) for r in rows]
 
 
 async def get_book(db: aiosqlite.Connection, book_id: int) -> Optional[dict]:
+    """Retrieve a single book by ID or None if not found."""
     cur = await db.execute("SELECT * FROM books WHERE id=?", (book_id,))
     row = await cur.fetchone()
     return dict(row) if row else None
 
 
 async def update_book(db: aiosqlite.Connection, book_id: int, title: Optional[str] = None, author: Optional[str] = None) -> None:
+    """Update title and/or author of an existing book."""
     if title and author:
         await db.execute("UPDATE books SET title=?, author=? WHERE id=?", (title, author, book_id))
     elif title:
@@ -286,6 +339,7 @@ async def update_book(db: aiosqlite.Connection, book_id: int, title: Optional[st
 
 async def update_book_progress(db: aiosqlite.Connection, book_id: int,
                                 chapter: int, para: int) -> None:
+    """Update active reading progress indicators (chapter & paragraph position)."""
     await db.execute(
         "UPDATE books SET progress_chapter=?, progress_para=?, last_read_at=datetime('now') WHERE id=?",
         (chapter, para, book_id),
@@ -293,17 +347,16 @@ async def update_book_progress(db: aiosqlite.Connection, book_id: int,
     await db.commit()
 
 
-
-
-
-
 async def delete_book(db: aiosqlite.Connection, book_id: int) -> None:
-    # Get book to find file paths
+    """
+    Cleanly delete a book, its physical disk files, its vector embeddings from docs_vec,
+    and all cascaded database child entities.
+    """
     cur = await db.execute("SELECT file_path, epub_path FROM books WHERE id=?", (book_id,))
     row = await cur.fetchone()
     
     if row:
-        # Delete files from disk
+        # Delete PDF document from disk
         if row["file_path"] and os.path.exists(row["file_path"]):
             try:
                 os.remove(row["file_path"])
@@ -315,7 +368,7 @@ async def delete_book(db: aiosqlite.Connection, book_id: int) -> None:
             except OSError:
                 pass
                 
-        # Delete generated images directory for this book
+        # Delete book image assets directory
         images_dir = os.path.join(os.getenv("STORAGE_PATH", "./storage"), "images", str(book_id))
         if os.path.exists(images_dir):
             import shutil
@@ -324,22 +377,24 @@ async def delete_book(db: aiosqlite.Connection, book_id: int) -> None:
             except OSError:
                 pass
 
-    # Delete from virtual tables (which don't support foreign key cascades)
+    # Virtual tables in SQLite do not support automated foreign key cascade
     try:
         await db.execute("DELETE FROM docs_vec WHERE book_id=?", (book_id,))
     except Exception:
         pass
 
-    # Delete from database (cascades to other tables)
+    # Delete relational row (cascades to chapters, highlights, word_deck, etc.)
     await db.execute("DELETE FROM books WHERE id=?", (book_id,))
     await db.commit()
 
 
-# ─── Chapters ─────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Chapters & Paragraphs Operations
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def insert_chapters(db: aiosqlite.Connection, book_id: int, chapters: list,
                           commit: bool = True) -> None:
-    """Bulk-insert parsed chapters."""
+    """Bulk-insert a list of parsed chapters for a book."""
     await db.executemany(
         "INSERT INTO chapters (book_id, number, title, start_page, text_content, word_count) VALUES (?,?,?,?,?,?)",
         [
@@ -353,6 +408,7 @@ async def insert_chapters(db: aiosqlite.Connection, book_id: int, chapters: list
 
 
 async def list_chapters(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    """Return all chapter summary records for a book in sequential order."""
     cur = await db.execute(
         "SELECT id, book_id, number, title, start_page, word_count FROM chapters WHERE book_id=? ORDER BY number",
         (book_id,),
@@ -362,6 +418,7 @@ async def list_chapters(db: aiosqlite.Connection, book_id: int) -> List[dict]:
 
 
 async def get_chapter_text(db: aiosqlite.Connection, book_id: int, chapter_num: int) -> Optional[dict]:
+    """Fetch full text content and metadata for a specific chapter number."""
     cur = await db.execute(
         "SELECT * FROM chapters WHERE book_id=? AND number=?",
         (book_id, chapter_num),
@@ -371,7 +428,7 @@ async def get_chapter_text(db: aiosqlite.Connection, book_id: int, chapter_num: 
 
 
 async def resolve_chapter_id(db: aiosqlite.Connection, book_id: int, chapter_num: int) -> Optional[int]:
-    """Convert a chapter number to its database row ID. Returns None if not found."""
+    """Convert a 1-indexed chapter sequential number to its database primary key ID."""
     cur = await db.execute(
         "SELECT id FROM chapters WHERE book_id=? AND number=?",
         (book_id, chapter_num),
@@ -413,6 +470,7 @@ async def insert_chapter_media(db: aiosqlite.Connection, book_id: int,
 
 async def list_chapter_media(db: aiosqlite.Connection, book_id: int,
                              chapter_id: int) -> List[dict]:
+    """Retrieve ordered media items (images/tables) belonging to a specific chapter."""
     cur = await db.execute(
         """SELECT * FROM chapter_media
            WHERE book_id=? AND chapter_id=?
@@ -436,7 +494,7 @@ async def delete_chapter_media(db: aiosqlite.Connection, book_id: int) -> None:
 
 async def delete_chapters(db: aiosqlite.Connection, book_id: int,
                           commit: bool = True) -> None:
-    """Delete all chapters for a book (used by reparse)."""
+    """Delete all chapters and paragraphs for a book (used when reparsing)."""
     await db.execute("DELETE FROM paragraphs WHERE book_id=?", (book_id,))
     await db.execute("DELETE FROM chapter_media WHERE book_id=?", (book_id,))
     await db.execute("DELETE FROM chapters WHERE book_id=?", (book_id,))
@@ -487,12 +545,10 @@ async def relink_paragraph_records(db: aiosqlite.Connection, book_id: int,
         )
 
 
-# ─── Paragraphs ───────────────────────────────────────────────────────────────
-
 async def insert_paragraphs(db: aiosqlite.Connection, book_id: int,
                              chapter_id: int, paragraphs: list,
                              commit: bool = True) -> None:
-    """Bulk-insert parsed paragraph chunks for a chapter."""
+    """Bulk-insert parsed paragraph chunks with hashes for a chapter."""
     await db.executemany(
         """INSERT INTO paragraphs
            (book_id, chapter_id, para_index, para_hash, text, block_type,
@@ -521,6 +577,7 @@ async def insert_paragraphs(db: aiosqlite.Connection, book_id: int,
 
 async def list_paragraphs(db: aiosqlite.Connection, book_id: int,
                            chapter_id: int) -> List[dict]:
+    """Return all paragraph chunks belonging to a chapter."""
     cur = await db.execute(
         "SELECT * FROM paragraphs WHERE book_id=? AND chapter_id=? ORDER BY para_index",
         (book_id, chapter_id),
@@ -532,8 +589,8 @@ async def list_paragraphs(db: aiosqlite.Connection, book_id: int,
 async def get_paragraph_with_context(db: aiosqlite.Connection, book_id: int,
                                       para_hash: str) -> Optional[dict]:
     """
-    Fetch target paragraph and surrounding paragraphs (para_index - 1, para_index + 1)
-    to build rich context for AI visualizer.
+    Fetch target paragraph plus immediately adjacent paragraphs (index - 1, index + 1)
+    to provide rich contextual framing for AI prompt generation.
     """
     cur = await db.execute(
         "SELECT * FROM paragraphs WHERE book_id=? AND para_hash=?",
@@ -562,11 +619,12 @@ async def get_paragraph_with_context(db: aiosqlite.Connection, book_id: int,
     }
 
 
-
-# ─── AI Cache ─────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# AI Cache Memoization
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def get_ai_cache(db: aiosqlite.Connection, cache_key: str) -> Optional[dict]:
-    """Return cached AI response or None."""
+    """Retrieve cached AI JSON payload for a key, or None if expired/missing."""
     cur = await db.execute(
         "SELECT response_json FROM ai_cache WHERE cache_key=?", (cache_key,)
     )
@@ -578,7 +636,7 @@ async def get_ai_cache(db: aiosqlite.Connection, cache_key: str) -> Optional[dic
 
 async def set_ai_cache(db: aiosqlite.Connection, cache_key: str,
                         feature_type: str, response: dict) -> None:
-    """Cache an AI response. Overwrites existing entry for same key."""
+    """Store or update an AI JSON response payload for cache_key."""
     await db.execute(
         "INSERT OR REPLACE INTO ai_cache (cache_key, feature_type, response_json) VALUES (?,?,?)",
         (cache_key, feature_type, json.dumps(response)),
@@ -586,11 +644,14 @@ async def set_ai_cache(db: aiosqlite.Connection, cache_key: str,
     await db.commit()
 
 
-# ─── Highlights ───────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Highlights Operations
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def insert_highlight(db: aiosqlite.Connection, book_id: int, chapter_id: int,
                             para_hash: str, color: str, selected_text: str,
                             note: Optional[str] = None) -> int:
+    """Create a new highlighted passage record."""
     cur = await db.execute(
         "INSERT INTO highlights (book_id, chapter_id, para_hash, color, selected_text, note) VALUES (?,?,?,?,?,?)",
         (book_id, chapter_id, para_hash, color, selected_text, note),
@@ -620,7 +681,7 @@ async def list_highlights(db: aiosqlite.Connection, book_id: int,
 
 
 async def delete_highlight(db: aiosqlite.Connection, book_id: int, highlight_id: int) -> bool:
-    """Delete a highlight by ID."""
+    """Delete a highlight by primary key ID."""
     cur = await db.execute(
         "DELETE FROM highlights WHERE id=? AND book_id=?",
         (highlight_id, book_id),
@@ -629,12 +690,14 @@ async def delete_highlight(db: aiosqlite.Connection, book_id: int, highlight_id:
     return cur.rowcount > 0
 
 
-
-# ─── Word Deck ────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Vocabulary Word Deck & Spaced Repetition (FSRS)
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def insert_word_card(db: aiosqlite.Connection, book_id: int, chapter_id: int,
                             word: str, definition: str, part_of_speech: Optional[str],
                             book_sentence: str, examples: list) -> int:
+    """Upsert a vocabulary flashcard into the Word Deck."""
     cur = await db.execute("SELECT id FROM word_deck WHERE book_id=? AND lower(word)=lower(?)", (book_id, word.strip()))
     row = await cur.fetchone()
     if row:
@@ -664,6 +727,7 @@ async def insert_word_card(db: aiosqlite.Connection, book_id: int, chapter_id: i
 
 
 async def list_word_cards(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    """Retrieve all vocabulary cards for a book."""
     cur = await db.execute(
         "SELECT * FROM word_deck WHERE book_id=? ORDER BY id DESC", (book_id,)
     )
@@ -671,19 +735,20 @@ async def list_word_cards(db: aiosqlite.Connection, book_id: int) -> List[dict]:
     result = []
     for r in rows:
         d = dict(r)
-        d["examples"] = json.loads(d["examples"])
+        d["examples"] = json.loads(d["examples"]) if d.get("examples") else []
         result.append(d)
     return result
 
 
 async def update_word_score(db: aiosqlite.Connection, word_id: int, correct: bool) -> None:
+    """Increment correct/wrong review counter for a word card."""
     col = "correct_count" if correct else "wrong_count"
     await db.execute(f"UPDATE word_deck SET {col}={col}+1 WHERE id=?", (word_id,))
     await db.commit()
 
 
 async def update_word_fsrs(db: aiosqlite.Connection, word_id: int, fsrs_data: dict) -> None:
-    """Update FSRS scheduling parameters for a word card after user review."""
+    """Update FSRS memory scheduling metrics after a review pass."""
     await db.execute(
         """UPDATE word_deck SET
            due = ?,
@@ -711,18 +776,20 @@ async def update_word_fsrs(db: aiosqlite.Connection, word_id: int, fsrs_data: di
 
 
 async def delete_word_card(db: aiosqlite.Connection, word_id: int) -> bool:
-    """Delete a word card by ID."""
+    """Delete a vocabulary card by ID."""
     cur = await db.execute("DELETE FROM word_deck WHERE id=?", (word_id,))
     await db.commit()
     return cur.rowcount > 0
 
 
-
-# ─── Bookmarks ───────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Bookmarks Operations
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def insert_bookmark(db: aiosqlite.Connection, book_id: int,
                            chapter_num: int, page_number: int = 0,
                            label: Optional[str] = None) -> int:
+    """Upsert a reading bookmark at a chapter + page."""
     cur = await db.execute(
         """INSERT OR REPLACE INTO bookmarks (book_id, chapter_num, page_number, label)
            VALUES (?,?,?,?)""",
@@ -733,6 +800,7 @@ async def insert_bookmark(db: aiosqlite.Connection, book_id: int,
 
 
 async def list_bookmarks(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    """Return all bookmarks for a book in reading sequence order."""
     cur = await db.execute(
         "SELECT * FROM bookmarks WHERE book_id=? ORDER BY chapter_num, page_number",
         (book_id,),
@@ -742,12 +810,14 @@ async def list_bookmarks(db: aiosqlite.Connection, book_id: int) -> List[dict]:
 
 
 async def delete_bookmark(db: aiosqlite.Connection, bookmark_id: int) -> None:
+    """Remove a bookmark by ID."""
     await db.execute("DELETE FROM bookmarks WHERE id=?", (bookmark_id,))
     await db.commit()
 
 
 async def get_bookmark(db: aiosqlite.Connection, book_id: int,
                         chapter_num: int, page_number: int = 0) -> Optional[dict]:
+    """Find a specific bookmark by chapter and page number."""
     cur = await db.execute(
         "SELECT * FROM bookmarks WHERE book_id=? AND chapter_num=? AND page_number=?",
         (book_id, chapter_num, page_number),
@@ -756,11 +826,14 @@ async def get_bookmark(db: aiosqlite.Connection, book_id: int,
     return dict(row) if row else None
 
 
-# ─── Annotations ──────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Annotations (Margin Notes & Emoji Reactions)
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def insert_annotation(db: aiosqlite.Connection, book_id: int, para_hash: str,
                               chapter_id: Optional[int], note_text: Optional[str],
                               emojis: list) -> int:
+    """Create or update a user note/emoji reaction on a paragraph hash."""
     cur = await db.execute(
         "SELECT id FROM annotations WHERE book_id=? AND para_hash=?",
         (book_id, para_hash),
@@ -768,6 +841,7 @@ async def insert_annotation(db: aiosqlite.Connection, book_id: int, para_hash: s
     row = await cur.fetchone()
     if row:
         if not note_text and not emojis:
+            # If both note and emojis were cleared, remove the record
             await db.execute("DELETE FROM annotations WHERE id=?", (row["id"],))
             await db.commit()
             return row["id"]
@@ -788,6 +862,7 @@ async def insert_annotation(db: aiosqlite.Connection, book_id: int, para_hash: s
 
 
 async def list_annotations(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    """Return all annotations joined with paragraph and chapter details."""
     cur = await db.execute(
         """SELECT a.*, 
                   p.text AS paragraph_text, 
@@ -821,7 +896,7 @@ async def delete_annotation(db: aiosqlite.Connection, book_id: int, annotation_i
 
 
 async def delete_annotation_by_hash(db: aiosqlite.Connection, book_id: int, para_hash: str) -> bool:
-    """Delete an annotation by paragraph hash."""
+    """Delete an annotation by its paragraph hash."""
     cur = await db.execute(
         "DELETE FROM annotations WHERE para_hash=? AND book_id=?",
         (para_hash, book_id),
@@ -830,10 +905,13 @@ async def delete_annotation_by_hash(db: aiosqlite.Connection, book_id: int, para
     return cur.rowcount > 0
 
 
-# ─── Images ───────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Scene Visuals & Chapter Images
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def insert_image(db: aiosqlite.Connection, book_id: int, para_hash: str,
                         mode: str, prompt: str, file_path: str) -> int:
+    """Record an AI-generated image asset."""
     cur = await db.execute(
         "INSERT INTO images (book_id, para_hash, mode, prompt, file_path) VALUES (?,?,?,?,?)",
         (book_id, para_hash, mode, prompt, file_path),
@@ -844,6 +922,7 @@ async def insert_image(db: aiosqlite.Connection, book_id: int, para_hash: str,
 
 async def get_image_by_hash_mode(db: aiosqlite.Connection, book_id: int,
                                    para_hash: str, mode: str) -> Optional[dict]:
+    """Retrieve the latest generated image for a given paragraph hash and artistic mode."""
     cur = await db.execute(
         "SELECT * FROM images WHERE book_id=? AND para_hash=? AND mode=? ORDER BY created_at DESC LIMIT 1",
         (book_id, para_hash, mode),
@@ -852,12 +931,9 @@ async def get_image_by_hash_mode(db: aiosqlite.Connection, book_id: int,
     return dict(row) if row else None
 
 
-
-# ─── Chapter Visuals (cached auto-generated images) ─────────────────────────
-
 async def save_chapter_visuals(db: aiosqlite.Connection, book_id: int,
                                 chapter_num: int, visuals: list) -> None:
-    """Cache auto-generated visual results for a chapter."""
+    """Cache auto-generated visual list for a chapter."""
     await db.execute(
         """INSERT OR REPLACE INTO chapter_visuals (book_id, chapter_num, visuals_json)
            VALUES (?, ?, ?)""",
@@ -879,11 +955,14 @@ async def list_chapter_images(db: aiosqlite.Connection, book_id: int,
     return []
 
 
-# ─── Gallery (Wiki) ─────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Character & World Lore Gallery Wiki
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def upsert_gallery_entity(db: aiosqlite.Connection, book_id: int, entity_name: str,
                                  entity_type: str, image_path: str,
                                  para_hash: Optional[str] = None, bio: Optional[str] = None) -> int:
+    """Upsert a character or world location wiki entry."""
     cur = await db.execute(
         "SELECT id, appearances_json, bio FROM gallery WHERE book_id=? AND entity_name=?",
         (book_id, entity_name),
@@ -911,6 +990,7 @@ async def upsert_gallery_entity(db: aiosqlite.Connection, book_id: int, entity_n
 
 
 async def list_gallery_entities(db: aiosqlite.Connection, book_id: int) -> List[dict]:
+    """Retrieve all gallery character & location records for a book."""
     cur = await db.execute(
         "SELECT * FROM gallery WHERE book_id=? ORDER BY id DESC",
         (book_id,),
@@ -926,11 +1006,11 @@ async def list_gallery_entities(db: aiosqlite.Connection, book_id: int) -> List[
 
 
 async def delete_gallery_entity(db: aiosqlite.Connection, entity_id: int) -> bool:
+    """Delete a gallery entity card and its associated local image file if present."""
     cur = await db.execute("SELECT image_path FROM gallery WHERE id=?", (entity_id,))
     row = await cur.fetchone()
     if row and row["image_path"]:
         img_path = row["image_path"]
-        # If it's a local filesystem path, remove the file
         if os.path.exists(img_path):
             try:
                 os.remove(img_path)
@@ -942,12 +1022,14 @@ async def delete_gallery_entity(db: aiosqlite.Connection, entity_id: int) -> boo
     return del_cur.rowcount > 0
 
 
-
-# ─── Chat History ─────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Chatbot Conversation History
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def insert_chat_message(db: aiosqlite.Connection, book_id: int, session_id: str,
                                role: str, content: str,
                                tool_calls: Optional[list] = None) -> int:
+    """Record a chat turn (user or assistant) for a session."""
     cur = await db.execute(
         "INSERT INTO chat_history (book_id, session_id, role, content, tool_calls_json) VALUES (?,?,?,?,?)",
         (book_id, session_id, role, content,
@@ -959,6 +1041,7 @@ async def insert_chat_message(db: aiosqlite.Connection, book_id: int, session_id
 
 async def get_chat_history(db: aiosqlite.Connection, book_id: int,
                             session_id: str, limit: int = 20) -> List[dict]:
+    """Retrieve recent chronological chat history for a session."""
     cur = await db.execute(
         "SELECT * FROM chat_history WHERE book_id=? AND session_id=? ORDER BY created_at DESC LIMIT ?",
         (book_id, session_id, limit),
@@ -968,7 +1051,7 @@ async def get_chat_history(db: aiosqlite.Connection, book_id: int,
 
 
 async def delete_chat_history(db: aiosqlite.Connection, book_id: int, session_id: str) -> bool:
-    """Delete all messages for a specific chat session."""
+    """Delete all chat history messages for a specific session."""
     cur = await db.execute(
         "DELETE FROM chat_history WHERE book_id=? AND session_id=?",
         (book_id, session_id),
@@ -977,11 +1060,13 @@ async def delete_chat_history(db: aiosqlite.Connection, book_id: int, session_id
     return cur.rowcount > 0
 
 
-
-# ─── Quiz Results ─────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Quiz Results Logging
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def insert_quiz_result(db: aiosqlite.Connection, book_id: int, chapter_id: int,
                               score: int, total: int, answers: list) -> int:
+    """Log user quiz score and attempted answers."""
     cur = await db.execute(
         "INSERT INTO quiz_results (book_id, chapter_id, score, total, answers_json) VALUES (?,?,?,?,?)",
         (book_id, chapter_id, score, total, json.dumps(answers)),
@@ -991,7 +1076,7 @@ async def insert_quiz_result(db: aiosqlite.Connection, book_id: int, chapter_id:
 
 
 async def list_quiz_results(db: aiosqlite.Connection, book_id: int, chapter_id: Optional[int] = None) -> List[dict]:
-    """Return historical quiz attempts and scores for a chapter or whole book."""
+    """Return historical quiz attempts and scores for a chapter or full book."""
     if chapter_id is not None:
         cur = await db.execute(
             """SELECT * FROM quiz_results 

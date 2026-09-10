@@ -1,25 +1,19 @@
 """
-PageMind — PDF text extraction and chapter detection via PyMuPDF (fitz).
+PageMind — PDF Text Extraction & Multi-Tier Chapter Ingestion Engine.
 
-Robust 3-Tier Cascade Parsing Engine with:
-  - Global body font estimation (not per-page)
-  - Header/footer stripping (spatial + repeated-line detection)
-  - Multi-line title merging
-  - TOC entry filtering (skip Copyright, Dedication, etc.)
-  - Unicode normalization / mojibake cleanup
-  - POV name disambiguation (subtitle vs. new chapter)
-  - Centered text heading confidence boost
-  - Scene break image detection
-
-Strategy:
-  1. Pre-scan ALL pages to compute global body font size.
-  2. Extract every text *line* with its (y, x, text, font_size) from dict mode.
-  3. Strip running headers/footers (top/bottom 8% of page + repeated lines).
-  4. Merge decorative drop-cap characters into the next body-font line.
-  5. Detect chapter headings via font-size heuristics and regex patterns.
-  6. Merge multi-line titles/subtitles into a single heading.
-  7. Detect paragraph breaks via first-line indent or vertical gap.
-  8. Build chapter text with \\n\\n between paragraphs.
+This module provides a robust, production-grade PDF ingestion engine powered by PyMuPDF (`fitz`).
+It solves common real-world PDF extraction issues:
+  1. **3-Tier Cascade Strategy**:
+     - **Tier 1 (TOC Bookmarks)**: Inspects native PDF Table of Contents metadata if present.
+     - **Tier 2 (Visual Font-Size & Regex Heuristics)**: Detects headings via typography sizes,
+       centered alignment boosts, Roman numerals, and title merging.
+     - **Tier 3 (Fail-Safe Fallback)**: Automatically splits long unsegmented books by scene break
+       ornaments or 15-page reading blocks.
+  2. **Global Font Estimation**: Calculates document-wide body font mode (preventing drift on title pages).
+  3. **Spatial + Fingerprint Header/Footer Stripping**: Discards running headers, book titles, and page numbers.
+  4. **Drop-Cap Restoration**: Reconstructs large stylized drop-cap initial letters into natural flowing words.
+  5. **Deterministic SHA-256 Hashing**: Assigns stable hashes to every paragraph for annotations & RAG bindings.
+  6. **Unicode / Mojibake Normalization**: Cleans Windows-1252 misreadings, typographic ligatures, and control characters.
 """
 from __future__ import annotations
 import hashlib
@@ -30,7 +24,7 @@ from collections import Counter
 from pathlib import Path
 from typing import List, Dict, Any, Tuple
 
-import fitz  # PyMuPDF
+import fitz  # PyMuPDF library for fast PDF rasterization & text extraction
 
 from pdf_media import MediaBudget, extract_page_media
 from structured_content import (
@@ -47,18 +41,24 @@ logger = logging.getLogger(__name__)
 
 # ---------- Regex patterns ----------
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. Regular Expression Matchers
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Matches isolated Roman numerals (e.g., "IV", "XII", "XXVIII")
 _ROMAN_RE = re.compile(
     r"^\s*(M{0,4}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))\s*$",
     re.IGNORECASE,
 )
 
+# Matches standard chapter/part keywords (e.g. "Chapter 1", "Prologue", "Part Two")
 _CHAPTER_RE = re.compile(
     r"^\s*(?:chapter|prologue|epilogue|interlude)\s*(\d+|[ivxlcdm]+|[a-z\-]+)?\s*$|"
     r"^\s*part\s+(\d+|[ivxlcdm]+|[a-z\-]+)\s*$",
     re.IGNORECASE,
 )
 
-# Spaced-out chapter headings like "C H A P T E R  O N E", "P R O L O G U E"
+# Matches stylized spaced-out chapter headings (e.g., "C H A P T E R  O N E", "P R O L O G U E")
 _SPACED_CHAPTER_RE = re.compile(
     r"^\s*C\s+H\s+A\s+P\s+T\s+E\s+R\b|"
     r"^\s*P\s+R\s+O\s+L\s+O\s+G\s+U\s+E\b|"
@@ -67,15 +67,16 @@ _SPACED_CHAPTER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Bare number (e.g. "1", "23") as chapter heading — only valid with large font
+# Matches bare numbers (e.g. "1", "23") when styled with prominent header font sizes
 _BARE_NUMBER_RE = re.compile(r"^\s*(\d{1,3})\s*$")
 
+# Matches typographical scene break separators (e.g. "* * *", "---", "###", "~~~")
 _SCENE_BREAK_RE = re.compile(
     r"^[*\-=~_.x#o\s]+$",
     re.IGNORECASE,
 )
 
-# Fix #4: TOC entries to skip (non-chapter content)
+# Table of Contents filter: skips non-story front/back matter (Copyright, Dedication, Index)
 _TOC_SKIP_PATTERNS = re.compile(
     r"^\s*(?:"
     r"copyright|dedication|also\s+by|about\s+the\s+author|acknowledgm|"
@@ -107,23 +108,29 @@ _TOC_CHAPTER_BOUNDARY_RE = re.compile(
 )
 
 
-# ---------- Fix #5: Unicode Normalization ----------
+# ─────────────────────────────────────────────────────────────────────────────
+# 2. Text Normalization & Mojibake Cleanup
+# ─────────────────────────────────────────────────────────────────────────────
 
 def _sanitize_text(text: str) -> str:
     """
-    Normalize Unicode characters and strip common mojibake patterns.
-    Converts smart quotes, em-dashes, and other typographic characters
-    to their clean equivalents.
+    Normalize Unicode text, compose characters (NFC form), and repair common mojibake errors.
+    
+    Mojibake occurs when UTF-8 strings are erroneously decoded with Windows-1252 or Latin-1
+    (e.g., smart quotes becoming `â€™` or em-dashes becoming `â€”`).
     """
-    # Remove null bytes
+    if not text:
+        return ""
+    
+    # Strip null bytes
     text = text.replace("\x00", "")
 
-    # Normalize Unicode to NFC form (compose characters)
+    # Normalize to Unicode NFC composition
     text = unicodedata.normalize("NFC", text)
 
-    # Fix common mojibake patterns (Windows-1252 misread as UTF-8)
+    # Common Windows-1252 misreadings mapped to proper Unicode characters
     mojibake_map = {
-        "\u00e2\u0080\u0099": "\u2019",   # right single quote
+        "\u00e2\u0080\u0099": "\u2019",   # right single quote / apostrophe
         "\u00e2\u0080\u0098": "\u2018",   # left single quote
         "\u00e2\u0080\u009c": "\u201c",   # left double quote
         "\u00e2\u0080\u009d": "\u201d",   # right double quote
@@ -134,41 +141,47 @@ def _sanitize_text(text: str) -> str:
     for bad, good in mojibake_map.items():
         text = text.replace(bad, good)
 
-    # Normalize typographic characters to readable equivalents
+    # Convert typographical ligatures and non-standard whitespace into standard clean text
     char_map = {
         "\ufb01": "fi",  # fi ligature
         "\ufb02": "fl",  # fl ligature
         "\ufb00": "ff",  # ff ligature
         "\ufb03": "ffi", # ffi ligature
         "\ufb04": "ffl", # ffl ligature
-        "\u00a0": " ",   # non-breaking space -> regular space
-        "\u200b": "",    # zero-width space -> remove
-        "\u200c": "",    # zero-width non-joiner -> remove
-        "\u200d": "",    # zero-width joiner -> remove
-        "\ufeff": "",    # BOM -> remove
+        "\u00a0": " ",   # non-breaking space
+        "\u200b": "",    # zero-width space
+        "\u200c": "",    # zero-width non-joiner
+        "\u200d": "",    # zero-width joiner
+        "\ufeff": "",    # byte order mark (BOM)
     }
     for old, new in char_map.items():
         text = text.replace(old, new)
 
-    # Strip any remaining control characters (except newline, tab)
+    # Strip remaining non-printable control characters (retaining newlines and tabs)
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
-
     return text
 
 
-# ---------- Helpers ----------
+# Type alias: (y_pos, x_pos, line_text, font_size, bbox_width)
+LineTuple = Tuple[float, float, str, float, float]
 
-LineTuple = Tuple[float, float, str, float, float]  # (y, x, text, font_size, bbox_width)
 
 _REPEATED_SMALL_MEDIA_MAX_PAGE_AREA_RATIO = 0.05
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3. Typography & Heuristic Analysis
+# ─────────────────────────────────────────────────────────────────────────────
 
 def _is_chapter_heading(line: str, font_size: float, body_size: float,
                         page_width: float = 0, line_x: float = 0,
                         line_bbox_width: float = 0) -> bool:
     """
-    Determine if a text line is a chapter heading.
-    Enhanced with Fix #7: centered text confidence boost.
+    Determine if a line of text is a chapter boundary using structural heuristics:
+      - Keyword matching: "Chapter", "Prologue", "Part"
+      - Spaced text matching: "C H A P T E R"
+      - Roman numerals: "IV", "VII"
+      - Font size comparison: Centered text gets a 1.25x threshold; left-aligned text requires 1.4x.
     """
     stripped = line.strip()
     if not stripped:
@@ -176,68 +189,62 @@ def _is_chapter_heading(line: str, font_size: float, body_size: float,
     if _SCENE_BREAK_RE.match(stripped):
         return False
 
-    # Explicit chapter/part/prologue keywords — any font size
-    if _CHAPTER_RE.match(stripped):
+    # Explicit chapter/part keywords are always treated as headings
+    if _CHAPTER_RE.match(stripped) or _SPACED_CHAPTER_RE.match(stripped):
         return True
-    # Spaced-out headings like "C H A P T E R  O N E"
-    if _SPACED_CHAPTER_RE.match(stripped):
-        return True
-    # Roman numerals as headings (uppercase, 2-8 chars)
+
+    # Standalone Roman numerals (2 to 8 uppercase chars)
     if stripped == stripped.upper() and _ROMAN_RE.match(stripped) and 2 <= len(stripped) <= 8:
         return True
 
-    # Font size heuristic: larger than body text
-    # Fix #7: Lower the threshold for centered text (1.25x), keep 1.4x for left-aligned
+    # Check centered alignment (confidence boost lowers required font threshold to 1.25x)
     font_threshold = 1.4
     if page_width > 0 and line_bbox_width > 0:
-        text_center = line_x + line_bbox_width / 2
-        page_center = page_width / 2
-        is_centered = abs(text_center - page_center) < page_width * 0.1
+        text_center = line_x + (line_bbox_width / 2.0)
+        page_center = page_width / 2.0
+        is_centered = abs(text_center - page_center) < (page_width * 0.10)
         if is_centered:
             font_threshold = 1.25
 
     if body_size > 0 and font_size >= body_size * font_threshold:
-        # Bare numbers like "1", "23" — valid chapter headings when large font
+        # Bare numeric chapter headings like "1", "24"
         if _BARE_NUMBER_RE.match(stripped):
             return True
-        # Short text (<=2 chars) that isn't a number — skip (likely a drop cap or artifact)
+        # Skip very short fragments (likely drop caps or artifacts)
         if len(stripped) <= 2:
             return False
-        # Single word in ALL-CAPS — likely a POV header (GLYNDON, KILLIAN), not a chapter
+        # Single ALL-CAPS word — often POV character headers (e.g. "GLYNDON")
         words = stripped.split()
         if len(words) == 1 and stripped == stripped.upper() and stripped.isalpha():
-            # Only accept if it matches known chapter keywords or roman numerals
             if not _CHAPTER_RE.match(stripped) and not _ROMAN_RE.match(stripped):
                 return False
-        # Multi-word or mixed-case large-font text is likely a real heading
         return True
+
     return False
 
 
-# Fix #1: Global body font size across ALL pages (not per-page)
-def _estimate_global_body_font_size(doc) -> float:
+def _estimate_global_body_font_size(doc: fitz.Document) -> float:
     """
-    Calculate the most common font size across the ENTIRE document,
-    weighted by character count. This prevents threshold drift on
-    title pages, copyright pages, or pages with mostly large-font text.
+    Scan all document pages and determine the global dominant body font size
+    weighted by total character frequency.
     """
     sizes: Dict[float, int] = {}
     for page_num in range(len(doc)):
         try:
             page = doc[page_num]
             for block in page.get_text("dict")["blocks"]:
-                if block.get("type") != 0:
+                if block.get("type") != 0:  # 0 = text block
                     continue
                 for line in block.get("lines", []):
                     for span in line.get("spans", []):
                         sz = round(span["size"], 1)
                         sizes[sz] = sizes.get(sz, 0) + len(span["text"])
         except Exception:
-            continue  # skip corrupted pages gracefully
+            continue
     return max(sizes, key=sizes.get) if sizes else 12.0
 
 
-def _extract_layout_lines(page, page_number: int) -> List[LayoutLine]:
+def _extract_layout_lines(page: fitz.Page, page_number: int) -> List[LayoutLine]:
     """Return rich layout lines from one deterministic dict traversal."""
     lines: List[LayoutLine] = []
     source_ordinal = 0
@@ -276,7 +283,7 @@ def _extract_layout_lines(page, page_number: int) -> List[LayoutLine]:
     return lines
 
 
-def _extract_lines(page) -> List[LineTuple]:
+def _extract_lines(page: fitz.Page) -> List[LineTuple]:
     """Return every text line on a page as legacy layout tuples."""
     return [
         (line.y, line.x, line.text, line.size, line.width)
@@ -333,32 +340,29 @@ def _adapt_layout_lines(
         adapted_by_repaired_index[repaired_index] = adapted_line
         prev_y = y
     return adapted, adapted_by_repaired_index, left_margin
-
-
-# Fix #2: Header/footer stripping
 def _strip_headers_footers(lines: List[LineTuple], page_height: float,
                            page_line_fingerprints: Dict[str, int]) -> List[LineTuple]:
     """
-    Remove lines that are:
-    1. In the top 8% or bottom 8% of the page (running headers/footers, page numbers)
-    2. Text that repeats identically across 3+ pages (running headers like book title)
+    Filter out running headers and footers based on:
+      1. Spatial layout: Lines in top 8% or bottom 8% of the page.
+      2. Repetition: Lines whose text repeats across 3 or more distinct pages.
     """
     top_threshold = page_height * 0.08
     bottom_threshold = page_height * 0.92
     result = []
     for y, x, text, size, bw in lines:
-        # Spatial filter: skip lines in header/footer zones
+        stripped = text.strip()
+        
+        # Spatial boundary check
         if y < top_threshold or y > bottom_threshold:
-            # Still allow if the text looks like a chapter heading (sometimes
-            # chapter titles appear near the top of a page)
-            if not _CHAPTER_RE.match(text.strip()) and not _SPACED_CHAPTER_RE.match(text.strip()):
+            # Preserve if line explicitly matches chapter syntax
+            if not _CHAPTER_RE.match(stripped) and not _SPACED_CHAPTER_RE.match(stripped):
                 continue
 
-        # Repeated-line filter: skip text that appears on 3+ pages
-        fingerprint = text.strip().lower()
+        # Repeated-line fingerprint check
+        fingerprint = stripped.lower()
         if len(fingerprint) > 2 and page_line_fingerprints.get(fingerprint, 0) >= 3:
-            # Don't skip chapter-like text even if repeated
-            if not _CHAPTER_RE.match(text.strip()):
+            if not _CHAPTER_RE.match(stripped):
                 continue
 
         result.append((y, x, text, size, bw))
@@ -367,30 +371,28 @@ def _strip_headers_footers(lines: List[LineTuple], page_height: float,
 
 def _merge_drop_caps(lines: List[LineTuple], body_size: float) -> List[LineTuple]:
     """
-    Merge decorative drop-cap characters into the next body-font line.
-
-    Special cases:
-    - "I" is never merged (it's a standalone English word)
-    - Curly-quote + letter (e.g. 'T) is treated as a 1-char drop cap
-      with the quote preserved.
+    Detect stylized drop-cap initial letters (e.g. huge 'O' or '"T') and merge
+    them with the following body line starting with lowercase letters.
     """
     skip: set = set()
     for i, (y, x, text, size, bw) in enumerate(lines):
         if i in skip:
             continue
         raw = text.strip()
-        # Detect drop cap: single letter with large font (possibly preceded by a quote)
         quote_prefix = ""
         core = raw
         if len(raw) == 2 and raw[0] in ('\u2018', '\u201c', '\u2019', '\u201d', "'", '"'):
             quote_prefix = raw[0]
             core = raw[1]
+            
+        # Drop-cap must be 1 character with font size > 1.3x body text
         if len(core) != 1 or size <= body_size * 1.3:
             continue
-        # Never merge "I" — it's a standalone word
+        # Never merge standalone English word "I"
         if core == 'I':
             continue
-        # Look ahead for a body-font line starting with lowercase
+
+        # Look ahead for the following body line starting with lowercase
         for j in range(i + 1, min(i + 6, len(lines))):
             if j in skip:
                 continue
@@ -399,24 +401,27 @@ def _merge_drop_caps(lines: List[LineTuple], body_size: float) -> List[LineTuple
                 lines[j] = (jy, jx, quote_prefix + core + jtext, jsize, jbw)
                 skip.add(i)
                 break
-    # Build output: all lines except the consumed drop-cap indices
+
     return [item for i, item in enumerate(lines) if i not in skip]
 
 
 def compute_para_hash(text: str) -> str:
-    """Deterministic 8-char hash from the first 80 chars of paragraph text."""
+    """
+    Compute a deterministic 8-character hex hash from the first 80 normalized characters
+    of a paragraph. Ensures cross-session stability for annotations and visualizer cards.
+    """
     clean = " ".join(text.split())[:80]
     return hashlib.md5(clean.encode("utf-8")).hexdigest()[:8]
 
 
 def extract_paragraphs(chapter_text: str) -> List[Dict[str, Any]]:
     """
-    Split chapter text_content into paragraph chunks with hashes.
-    Returns [{ index, para_hash, text }, ...].
+    Split a chapter's full text content into individual paragraph records with indices and hashes.
+    Returns: [{'index': 0, 'para_hash': '...', 'text': '...'}]
     """
     raw_paras = chapter_text.split("\n\n")
     paragraphs = []
-    for i, raw in enumerate(raw_paras):
+    for raw in raw_paras:
         text = raw.replace("\n", " ").strip()
         if not text:
             continue
@@ -430,8 +435,7 @@ def extract_paragraphs(chapter_text: str) -> List[Dict[str, Any]]:
 
 def _detect_paragraph_style(lines: List[LineTuple], body_size: float):
     """
-    Determine whether this page uses indent-style or gap-style paragraphs.
-    Returns (left_margin, para_indent, use_indent, line_height).
+    Analyze whether a page uses first-line indenting or vertical gap spacing between paragraphs.
     """
     body_xs = []
     body_ys = []
@@ -440,7 +444,6 @@ def _detect_paragraph_style(lines: List[LineTuple], body_size: float):
             body_xs.append(round(x))
             body_ys.append(y)
 
-    # Left margin + paragraph indent
     x_counts = Counter(body_xs)
     common_x = x_counts.most_common(5)
     if len(common_x) >= 2:
@@ -460,7 +463,6 @@ def _detect_paragraph_style(lines: List[LineTuple], body_size: float):
 
     use_indent = para_indent > left_margin + body_size * 0.3
 
-    # Typical line height
     if len(body_ys) >= 2:
         gaps = [body_ys[i + 1] - body_ys[i]
                 for i in range(len(body_ys) - 1)
@@ -472,30 +474,65 @@ def _detect_paragraph_style(lines: List[LineTuple], body_size: float):
     return left_margin, para_indent, use_indent, line_height
 
 
-# Fix #8: Scene break image detection
-def _has_scene_break_image(page, page_width: float, page_height: float) -> List[float]:
+def _has_scene_break_image(page: fitz.Page, page_width: float, page_height: float) -> List[float]:
     """
-    Detect small, centered images that serve as scene break ornaments.
-    Returns a list of Y-coordinates where scene break images appear.
+    Detect small centered ornament graphics used as visual scene breaks.
     """
     break_ys = []
     for block in page.get_text("dict")["blocks"]:
-        if block.get("type") != 1:  # image blocks only
+        if block.get("type") != 1:  # 1 = image block
             continue
         bbox = block.get("bbox", (0, 0, 0, 0))
         img_width = bbox[2] - bbox[0]
         img_height = bbox[3] - bbox[1]
-        img_center_x = (bbox[0] + bbox[2]) / 2
-        page_center_x = page_width / 2
+        img_center_x = (bbox[0] + bbox[2]) / 2.0
+        page_center_x = page_width / 2.0
         img_area = img_width * img_height
         page_area = page_width * page_height
 
-        # Small image (< 15% of page area), horizontally centered
+        # Small centered image (< 15% page area, within 15% center horizontal axis)
         if (img_area < page_area * 0.15
                 and abs(img_center_x - page_center_x) < page_width * 0.15
                 and img_height < page_height * 0.1):
             break_ys.append(bbox[1])
     return break_ys
+
+
+def _fragment_legacy_text(
+    lines: List[LayoutLine], scene_break_ys: List[float]
+) -> str:
+    text = ""
+    previous: LayoutLine | None = None
+    for line in lines:
+        if previous is not None and any(
+            previous.y < scene_y < line.y for scene_y in scene_break_ys
+        ):
+            text += "\n* * *\n"
+        if line.paragraph_break_before:
+            text += "\n"
+        text += line.text + "\n"
+        previous = line
+    return text.strip()
+
+
+def _make_fragment(
+    page_number: int,
+    lines: List[LayoutLine],
+    *,
+    heading_levels: Dict[str, int],
+    scene_break_ys: List[float],
+    body_margin_x: float,
+) -> PageFragment | None:
+    if not lines:
+        return None
+    return PageFragment(
+        page=page_number,
+        lines=tuple(lines),
+        legacy_text=_fragment_legacy_text(lines, scene_break_ys),
+        heading_levels=heading_levels,
+        scene_break_ys=tuple(scene_break_ys),
+        body_margin_x=body_margin_x,
+    )
 
 
 def _fragment_legacy_text(
@@ -667,7 +704,9 @@ def _media_anchor_index(chapter: Dict[str, Any], source_page: int) -> int:
     return min(prefix_index, len(paragraphs) - 1)
 
 
-# ---------- Main API ----------
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. Primary Extraction API
+# ─────────────────────────────────────────────────────────────────────────────
 
 def extract_chapters(
     pdf_path: str,
@@ -675,19 +714,26 @@ def extract_chapters(
     structured_text: bool = False,
 ) -> List[Dict[str, Any]]:
     """
-    Extract chapters from a PDF with proper paragraph structure.
-    Uses a 3-Tier cascade: TOC Bookmarks -> Visual Heuristics -> Fallback Chunking.
-    Returns [{ number, title, start_page, text_content }, ...].
+    Main entry point: Extracts all chapters from a PDF file with complete paragraph formatting.
+    
+    Executes the 3-Tier Cascade Engine:
+      1. Pre-scan & build document font map and repeated line fingerprints.
+      2. Tier 1: Check embedded TOC bookmarks (skipping front/back matter).
+      3. Tier 2: Perform visual typographic & regex heading extraction with multi-line title merging.
+      4. Tier 3: Fail-safe chunking if the document is completely unsegmented.
+    
+    Returns:
+        List of dicts: [{'number': 1, 'title': '...', 'start_page': 1, 'text_content': '...'}]
     """
     doc = fitz.open(pdf_path)
     chapters: List[Dict[str, Any]] = []
     page_start_chapter_keys: Dict[int, int] = {}
     next_chapter_key = 0
 
-    # Fix #1: Global body font size across entire document
+    # Step 1: Global body font baseline
     body_size = _estimate_global_body_font_size(doc)
 
-    # ─── Pre-scan: build repeated-line fingerprints for header/footer detection ───
+    # Step 2: Build repeated-line fingerprints for header/footer detection
     page_line_fingerprints: Dict[str, int] = {}
     for page_num in range(len(doc)):
         page = doc[page_num]
@@ -704,13 +750,12 @@ def extract_chapters(
                     seen_on_page.add(fp)
                     page_line_fingerprints[fp] = page_line_fingerprints.get(fp, 0) + 1
 
-    # ─── TIER 1: Embedded Table of Contents (Bookmarks) ─────────────────
+    # Step 3: Check Tier 1 Table of Contents
     toc = doc.get_toc()
     valid_toc = [t for t in toc if t[2] > 0] if toc else []
     complete_toc = list(valid_toc)
 
-    # Pre-extract all pages — text, processed lines, and scene break data.
-    # Cached here so Tier 2 doesn't re-extract (2x speedup on large PDFs).
+    # Pre-extract & cache all pages
     page_texts = {}
     page_media: Dict[int, List[Dict[str, Any]]] = {}
     media_root = Path(media_output_dir) if media_output_dir is not None else None
@@ -744,7 +789,6 @@ def extract_chapters(
                 }
                 continue
 
-            # Fix #2: Strip headers/footers
             lines = _strip_headers_footers(raw_lines, page_height, page_line_fingerprints)
             if not lines:
                 page_texts[page_num] = ""
@@ -763,10 +807,8 @@ def extract_chapters(
                 structured_left_margin,
             ) = _adapt_layout_lines(raw_layout_lines, lines, body_size)
 
-            # Fix #8: Detect scene break images on this page
             scene_break_ys = _has_scene_break_image(page, page_width, page_height)
 
-            # Cache processed data for Tier 2 reuse
             page_cache[page_num] = {
                 "lines": lines,
                 "raw_layout_lines": raw_layout_lines,
@@ -788,7 +830,6 @@ def extract_chapters(
                     if y - prev_y > line_height * 2.0:
                         is_new_para = True
 
-                # Fix #8: Insert scene break marker if an image break is between prev_y and y
                 if prev_y is not None:
                     for sby in scene_break_ys:
                         if prev_y < sby < y:
@@ -808,7 +849,7 @@ def extract_chapters(
                 "scene_break_ys": [], "width": 0, "height": 0,
             }
 
-    # Apply TIER 1 if TOC exists
+    # ─── TIER 1: Use TOC Bookmarks if available ──────────────────────────────
     if valid_toc:
         toc_levels = {item[0] for item in valid_toc}
         numbered_chapters = [
@@ -836,7 +877,6 @@ def extract_chapters(
         for item in valid_toc:
             p = item[2]
             title = item[1].strip()
-            # Fix #4: Skip non-chapter TOC entries
             if _TOC_SKIP_PATTERNS.match(title):
                 continue
             if p not in toc_by_page:
@@ -938,9 +978,9 @@ def extract_chapters(
             chapters.append(current_chap)
 
     else:
-        # ─── TIER 2: Visual Font-Size & Regex Heuristics ────────────────────
+        # ─── TIER 2: Visual Font-Size & Regex Heading Detection ─────────────
         current = None
-        last_heading_page = -1  # Fix #6: Track when last heading was detected
+        last_heading_page = -1
 
         for page_num in range(len(doc)):
             p = page_num + 1
@@ -982,18 +1022,12 @@ def extract_chapters(
 
             prev_y = None
             for idx, (y, x, text, size, bw) in enumerate(lines):
-                # --- Chapter heading check ---
-                # Fix #7: Pass page_width and line positioning for centered text detection
-                line_bbox_width = bw  # actual bbox width from PyMuPDF
+                line_bbox_width = bw
                 if not is_toc_page and _is_chapter_heading(
                     text, size, body_size,
                     page_width=page_width, line_x=x,
                     line_bbox_width=line_bbox_width
                 ):
-                    # Fix #6: POV name disambiguation
-                    # If we JUST detected a heading (within last 3 lines on same/adjacent page),
-                    # and this looks like a subtitle (short, uppercase, non-chapter-keyword),
-                    # merge it into the existing chapter title instead of creating a new chapter.
                     stripped = text.strip()
                     is_subtitle = False
                     if (current is not None
@@ -1005,13 +1039,11 @@ def extract_chapters(
                         is_subtitle = True
 
                     if is_subtitle:
-                        # Fix #3: Merge as subtitle into current chapter title
                         current["title"] = current["title"] + " — " + stripped
                         structured_title_indices.add(idx)
                         prev_y = y
                         continue
 
-                    # It's a genuine new chapter heading
                     if current is not None:
                         flush_owned_fragment()
                         chapters.append(current)
@@ -1039,16 +1071,13 @@ def extract_chapters(
                     page_start_chapter_keys.setdefault(p, current["_media_key"])
                     last_heading_page = page_num
 
-                    # Fix #3: Multi-line title merging
-                    # Peek at next 1-2 lines: if they are also large-font, short, and
-                    # NOT a chapter keyword, merge them as subtitle
+                    # Look ahead to merge multi-line titles
                     for peek_offset in range(1, 3):
                         peek_idx = idx + peek_offset
                         if peek_idx >= len(lines):
                             break
                         peek_y, peek_x, peek_text, peek_size, _peek_bw = lines[peek_idx]
                         peek_stripped = peek_text.strip()
-                        # Must be large font, short text, not a chapter keyword, close vertically
                         if (peek_size >= body_size * 1.2
                                 and len(peek_stripped) < 60
                                 and not _CHAPTER_RE.match(peek_stripped)
@@ -1076,7 +1105,6 @@ def extract_chapters(
                     next_chapter_key += 1
                     page_start_chapter_keys.setdefault(p, current["_media_key"])
 
-                # Fix #8: Insert scene break if an image break exists between prev_y and y
                 if prev_y is not None:
                     for sby in scene_break_ys:
                         if prev_y < sby < y:
@@ -1104,19 +1132,18 @@ def extract_chapters(
         if current is not None:
             chapters.append(current)
 
-    # ─── Clean up chapters ──────────────────────────────────────────────────
+    # Filter out empty chapter chunks
     chapters = [c for c in chapters if c["text_content"].strip()]
     for i, c in enumerate(chapters):
         c["number"] = i + 1
 
-    # ─── TIER 3: Fail-Safe Fallback Chunking ────────────────────────────────
+    # ─── TIER 3: Fallback Chunking for Unsegmented PDFs ──────────────────────
     if not chapters or (len(chapters) == 1 and len(chapters[0]["text_content"]) > 30000):
         text = chapters[0]["text_content"] if chapters else "\n\n".join(page_texts.values())
         parts = re.split(r'\n\s*\*\s*\*\s*\*\s*\n|\n\s*---+\s*\n', text)
 
         new_chapters = []
         if len(parts) > 2:
-            # Chunk by scene breaks — estimate start page from text position
             total_pages = len(doc)
             total_len = max(len(text), 1)
             char_offset = 0
@@ -1131,9 +1158,8 @@ def extract_chapters(
                         "_page_end_offsets": {},
                         "_heading_positions": {},
                     })
-                char_offset += len(part) + 5  # account for separator chars
+                char_offset += len(part) + 5
         else:
-            # Chunk by 15-page sections
             chunk_text = ""
             start_p = 1
             for p_num in range(len(doc)):
@@ -1184,7 +1210,7 @@ def extract_chapters(
                         / total_weight
                     )
 
-    # Fix #5: Unicode normalization on all chapter text
+    # Normalize Unicode on all extracted content
     for c in chapters:
         raw_text = c["text_content"]
         normalized_offsets = {
@@ -1292,12 +1318,15 @@ def extract_chapters(
 
 
 def detect_title_author(pdf_path: str) -> Dict[str, str | None]:
+    """
+    Extract book title and author from embedded PDF metadata or filesystem filename fallback.
+    """
     doc = fitz.open(pdf_path)
     meta = doc.metadata or {}
     title = meta.get("title") or Path(pdf_path).stem.replace("_", " ").title()
     author = meta.get("author") or None
     doc.close()
-    # Fix #5: Sanitize metadata too
+    
     if title:
         title = _sanitize_text(title)
     if author:

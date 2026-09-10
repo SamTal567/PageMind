@@ -1,8 +1,13 @@
 """
-PageMind — AI Provider Registry.
+PageMind — AI Provider Registry & Runtime Switcher.
 
-Manages which AI provider is active (Gemini, OpenAI, OpenRouter, Ollama, etc.)
-and provides a single `get_provider()` entry point used by all AI features.
+This module acts as the single point of truth for AI provider instantiation and lifecycle management.
+Key features:
+  1. **Singleton Management**: Maintains the active `_active_provider` instance globally.
+  2. **Zero-Downtime Hot-Swapping**: Allows switching between Gemini, OpenAI, OpenRouter, and Ollama
+     at runtime via `set_provider(cfg)`.
+  3. **Auto-Discovery Fallbacks**: Inspects environment variables (`OPENAI_API_KEY`, `GEMINI_API_KEY`)
+     on startup, falling back gracefully to local Ollama (`localhost:11434`) if no cloud API keys exist.
 """
 from __future__ import annotations
 import os
@@ -15,15 +20,23 @@ from ai_provider.openai_provider import OpenAICompatibleProvider
 
 log = logging.getLogger(__name__)
 
-# Global active provider instance
+# Global singleton instance of the active provider
 _active_provider: Optional[BaseAIProvider] = None
 
-# Current config (persisted in DB, loaded at startup)
+# Active provider configuration dictionary
 _config: dict = {}
 
 
 def _build_provider(cfg: dict) -> BaseAIProvider:
-    """Instantiate a provider from a config dict."""
+    """
+    Factory function: Instantiate the corresponding adapter class based on the configuration dictionary.
+
+    Args:
+        cfg: Configuration containing `provider`, `api_key`, `text_model`, `base_url`, etc.
+
+    Returns:
+        BaseAIProvider: Configured adapter instance.
+    """
     provider_type = cfg.get("provider", "gemini")
 
     if provider_type == "gemini":
@@ -33,7 +46,7 @@ def _build_provider(cfg: dict) -> BaseAIProvider:
             image_model=cfg.get("image_model", "gemini-2.0-flash-preview-image-generation"),
         )
     else:
-        # OpenAI, OpenRouter, Ollama, or custom
+        # OpenAI, OpenRouter, Ollama, or Custom OpenAI-compatible endpoints
         return OpenAICompatibleProvider(
             api_key=cfg.get("api_key", ""),
             base_url=cfg.get("base_url"),
@@ -45,7 +58,14 @@ def _build_provider(cfg: dict) -> BaseAIProvider:
 
 
 def get_provider() -> BaseAIProvider:
-    """Return the currently active AI provider. Initializes default if needed."""
+    """
+    Retrieve the currently active AI provider singleton.
+    If no provider has been explicitly initialized, automatically checks environment keys
+    in priority order (OpenAI -> Gemini -> Local Ollama).
+
+    Returns:
+        BaseAIProvider: Active provider instance ready for method calls.
+    """
     global _active_provider, _config
     if _active_provider is None:
         if os.environ.get("OPENAI_API_KEY"):
@@ -69,7 +89,7 @@ def get_provider() -> BaseAIProvider:
             _active_provider = _build_provider(_config)
             log.info("AI Provider initialized: Gemini (default)")
         else:
-            # Fall back to Ollama local
+            # Fall back to local offline Ollama
             _config = {
                 "provider": "ollama",
                 "base_url": "http://localhost:11434/v1",
@@ -83,7 +103,16 @@ def get_provider() -> BaseAIProvider:
 
 
 def set_provider(cfg: dict) -> BaseAIProvider:
-    """Switch the active AI provider. Called from settings endpoint."""
+    """
+    Dynamically switch or reconfigure the active AI provider at runtime.
+    Called directly by the POST /settings/ai endpoint.
+
+    Args:
+        cfg: New configuration dictionary.
+
+    Returns:
+        BaseAIProvider: Newly instantiated provider.
+    """
     global _active_provider, _config
     _config = cfg
     _active_provider = _build_provider(cfg)
@@ -93,13 +122,17 @@ def set_provider(cfg: dict) -> BaseAIProvider:
 
 
 def get_config() -> dict:
-    """Return current provider config."""
+    """
+    Return a copy of the active provider's configuration dictionary.
+    """
     get_provider()  # Ensure initialized
     return _config.copy()
 
 
 def get_provider_info() -> dict:
-    """Return safe metadata about the active provider for API responses."""
+    """
+    Return safe metadata about the active provider for frontend display (masking secret keys).
+    """
     cfg = get_config()
     return {
         "provider": cfg.get("provider", "unknown"),
@@ -109,4 +142,3 @@ def get_provider_info() -> dict:
         "has_api_key": bool(cfg.get("api_key")),
         "base_url": cfg.get("base_url"),
     }
-

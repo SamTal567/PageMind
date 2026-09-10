@@ -1,9 +1,20 @@
 """
-PageMind — AI Scene Visualizer Service.
-Handles 3-tier context prompt directing (LLM Art Director via gpt-4o-mini),
-image synthesis via Pollinations FLUX engine, local disk caching,
-and auto-detection of key scene paragraphs in a chapter.
+PageMind — AI Scene Visualizer & Multi-Engine Image Synthesis Service.
+
+This service transforms literary book passages into high-quality visual art.
+Key pipeline highlights:
+  1. **3-Tier Context Prompt Directing (LLM Art Director)**:
+     - Blends active passage + surrounding paragraphs + RAG background lore into a dense, cinematic prompt.
+  2. **5-Engine Hybrid Image Generation Pipeline**:
+     - Engine 1: Active Provider (OpenAI DALL-E 3 / Gemini Imagen)
+     - Engine 2: HuggingFace FLUX.1-schnell
+     - Engine 3: Fal.ai FLUX.1-schnell
+     - Engine 4: Pollinations FLUX engine (deterministic seed, public access)
+     - Engine 5: Curated Unsplash topic-aware matching & procedural SVG canvas fallback (100% fail-safe guarantee)
+  3. **Auto-Visualization**: Automatically identifies visually evocative scene moments when entering a chapter.
+  4. **Character Wiki Gallery Integration**: Extracts character names from portraits and auto-generates lore bios.
 """
+from __future__ import annotations
 import os
 import re
 import json
@@ -12,6 +23,7 @@ import urllib.parse
 import logging
 import httpx
 import aiosqlite
+import asyncio
 from typing import Optional, List, Dict, Any
 
 from ai_provider.registry import get_provider
@@ -20,20 +32,18 @@ import rag
 
 log = logging.getLogger(__name__)
 
-# Disk storage for generated scene visualizer images
+# Filesystem storage directory for generated scene imagery
 STORAGE_IMAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "storage", "images"))
 
-
-import asyncio
-
+# Concurrency lock ensuring identical passages are not generated in duplicate parallel tasks
 _image_gen_lock = asyncio.Lock()
 
 
 def resolve_topic_artwork_url(prompt_or_text: str, mode: str = "scene") -> str:
     """
-    Intelligent Topic-Aware Scene Artwork Matcher.
-    Ensures fallback images accurately match passage topics (waves, forest, rain, fire, city, etc.)
-    instead of returning generic or unrelated photos.
+    Topic-aware fallback image selector.
+    Inspects passage text for physical and environmental keywords (ocean, forest, fire, rain, city, stars)
+    and returns a matching high-resolution thematic photograph.
     """
     text = prompt_or_text.lower()
     
@@ -44,39 +54,42 @@ def resolve_topic_artwork_url(prompt_or_text: str, mode: str = "scene") -> str:
     elif mode == "abstract":
         return "https://images.unsplash.com/photo-1541701494587-cb58502866ab?auto=format&fit=crop&w=1024&q=80"
 
-    # Topic keyword detection
+    # Environment topic matching
     if any(w in text for w in ['wave', 'ocean', 'sea', 'water', 'beach', 'coast', 'surf', 'chilling', 'sweat']):
-        return "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1024&q=80" # Crashing ocean waves
+        return "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1024&q=80"
     elif any(w in text for w in ['forest', 'tree', 'wood', 'jungle', 'nature', 'leaf', 'green', 'pine']):
-        return "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1024&q=80" # Deep green forest
+        return "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1024&q=80"
     elif any(w in text for w in ['fire', 'flame', 'burn', 'ember', 'warm', 'heat', 'smoke']):
-        return "https://images.unsplash.com/photo-1517824806704-9040b037703b?auto=format&fit=crop&w=1024&q=80" # Glowing warm fire
+        return "https://images.unsplash.com/photo-1517824806704-9040b037703b?auto=format&fit=crop&w=1024&q=80"
     elif any(w in text for w in ['rain', 'storm', 'thunder', 'cloud', 'dark', 'gloom', 'wind', 'cold']):
-        return "https://images.unsplash.com/photo-1515694346937-94d85e41e6f0?auto=format&fit=crop&w=1024&q=80" # Moody rainy storm
+        return "https://images.unsplash.com/photo-1515694346937-94d85e41e6f0?auto=format&fit=crop&w=1024&q=80"
     elif any(w in text for w in ['city', 'street', 'building', 'room', 'window', 'house', 'light', 'door', 'hall']):
-        return "https://images.unsplash.com/photo-1514565131-fce0801e5785?auto=format&fit=crop&w=1024&q=80" # Moody urban scene
+        return "https://images.unsplash.com/photo-1514565131-fce0801e5785?auto=format&fit=crop&w=1024&q=80"
     elif any(w in text for w in ['star', 'galaxy', 'space', 'cosmos', 'night', 'moon']):
-        return "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1024&q=80" # Starry night sky
+        return "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1024&q=80"
     elif any(w in text for w in ['mountain', 'peak', 'snow', 'cliff', 'rock', 'alpine']):
-        return "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1024&q=80" # Majestic mountain peak
+        return "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1024&q=80"
     else:
-        return "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1024&q=80" # Foggy atmospheric landscape
+        return "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1024&q=80"
 
 
 async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mode: str = "scene") -> str:
     """
-    Multi-Engine Hybrid Image Generation Pipeline:
-    1. Active AI Provider (OpenAI DALL-E / Gemini Imagen) — if API key is available.
-    2. HuggingFace FLUX.1-schnell (free, real FLUX quality) — if HF_TOKEN is set.
-    3. Pollinations FLUX Engine (public, no key needed) — deterministic seed fallback.
-    4. Topic-Aware Curated Atmospheric Scene Matcher — guaranteed topic accuracy.
-    5. Stylized SVG Canvas Fallback — 100% fail-safe guarantee.
-    Returns web path e.g. "/storage/images/visual_abc123.jpg".
+    Multi-Engine Hybrid Image Generation Pipeline.
+
+    Sequentially attempts:
+      1. Provider native image generation (DALL-E 3 / Imagen).
+      2. HuggingFace FLUX.1-schnell inference (if HF_TOKEN configured).
+      3. Fal.ai FLUX.1-schnell (if FAL_KEY configured).
+      4. Pollinations FLUX Engine (public free endpoint with deterministic seed).
+      5. Curated Unsplash topic matcher & procedural SVG canvas (guaranteed 100% fail-safe).
+
+    Returns:
+        str: Relative web URL path (e.g. `/storage/images/visual_abc123.jpg`).
     """
     os.makedirs(STORAGE_IMAGES_DIR, exist_ok=True)
     filename = f"{filename_prefix}_{uuid.uuid4().hex[:10]}.jpg"
     filepath = os.path.join(STORAGE_IMAGES_DIR, filename)
-
     clean_prompt = prompt.strip()
 
     # ──── Engine 1: Provider Native Image Engine (OpenAI DALL-E / Gemini Imagen) ────
@@ -90,9 +103,7 @@ async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mod
     except Exception as e:
         log.info("Engine 1 (Provider Native) bypassed/failed: %s", e)
 
-    # ──── Engine 2: HuggingFace FLUX.1-schnell (best free quality — works on WiFi/VPN) ──
-    # Activated automatically when HF_TOKEN is set AND the domain is reachable.
-    # Falls through silently on carrier-blocked networks (mobile hotspot etc.)
+    # ──── Engine 2: HuggingFace FLUX.1-schnell ────────────────────────────────────────
     hf_token = os.environ.get("HF_TOKEN", "").strip()
     if hf_token:
         try:
@@ -116,10 +127,9 @@ async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mod
                     log.warning("Engine 2 HuggingFace returned status %s: %s",
                                 resp.status_code, resp.text[:200])
         except Exception as err:
-            log.warning("Engine 2 HuggingFace unavailable (carrier block or timeout): %s", err)
+            log.warning("Engine 2 HuggingFace unavailable: %s", err)
 
-    # ──── Engine 3: fal.ai FLUX.1-schnell (same model, billing activation needed) ────
-    # Works when FAL_KEY is set and fal.ai account is activated.
+    # ──── Engine 3: Fal.ai FLUX.1-schnell ────────────────────────────────────────────
     fal_key = os.environ.get("FAL_KEY", "").strip()
     if fal_key:
         try:
@@ -144,9 +154,7 @@ async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mod
         except Exception as err:
             log.warning("Engine 3 fal.ai failed: %s", err)
 
-    # ──── Engine 4: Pollinations FLUX (free, no key, always reachable) ──────────────
-    # Deterministic seed ensures same passage → same image (cache-friendly).
-    # 20s timeout gives FLUX model enough time to warm up on first request.
+    # ──── Engine 4: Pollinations FLUX (Public Free Engine) ───────────────────────────
     short_words = [w for w in clean_prompt.split() if len(w) > 3 and w.isalpha()]
     short_prompt = " ".join(short_words[:10]) or clean_prompt[:150]
     encoded_prompt = urllib.parse.quote(short_prompt)
@@ -154,7 +162,7 @@ async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mod
     pollinations_urls = [
         f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&width=1024&height=1024&seed={det_seed}&nologo=true",
         f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&width=1024&height=1024&nologo=true",
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true",  # model-agnostic fallback
+        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true",
     ]
 
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
@@ -169,9 +177,8 @@ async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mod
             except Exception as err:
                 log.warning("Engine 4 Pollinations attempt failed: %s", err)
 
-
-    # ──── Engine 4: Topic-Aware Curated Atmospheric Scene Matcher ────────────────────
-    log.info("Attempting Engine 4 (Topic-Aware Scene Matcher)...")
+    # ──── Fallback 1: Topic-Aware Curated Photographic Matcher ───────────────────────
+    log.info("Attempting Fallback 1 (Topic-Aware Scene Matcher)...")
     try:
         topic_url = resolve_topic_artwork_url(clean_prompt, mode=mode)
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
@@ -179,13 +186,13 @@ async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mod
             if resp.status_code == 200 and len(resp.content) > 1000:
                 with open(filepath, "wb") as f:
                     f.write(resp.content)
-                log.info("Engine 4 (Topic-Aware Matcher) succeeded for topic.")
+                log.info("Fallback 1 (Topic-Aware Matcher) succeeded.")
                 return f"/storage/images/{filename}"
     except Exception as e:
-        log.error("Engine 4 Topic-Aware fallback failed: %s", e)
+        log.error("Fallback 1 Topic-Aware failed: %s", e)
 
-    # ──── Engine 5: Fail-Safe SVG Canvas Fallback ─────────────────────────────────────
-    log.info("Engine 5 (SVG Canvas Fallback) generating fail-safe artwork...")
+    # ──── Fallback 2: Procedural Stylized SVG Canvas ─────────────────────────────────
+    log.info("Fallback 2 (SVG Canvas Fallback) generating vector graphic...")
     svg_content = f'''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
         <defs>
             <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -209,22 +216,20 @@ async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mod
 generate_flux_image = generate_scene_image
 
 
-
-
 async def create_scene_prompt(db: aiosqlite.Connection, book_id: int,
                               selected_text: str, para_hash: str,
                               mode: str = "scene") -> str:
     """
-    3-Tier Context Assembly Engine:
-    1. Direct selected passage
-    2. Surrounding chapter context window (para_index - 1, + 1)
-    3. RAG vector search for book lore, characters, or environment traits
+    3-Tier Context LLM Art Director:
+      1. Passage: Direct excerpt selected by the user.
+      2. Local Context: Immediate adjacent paragraphs from chapter.
+      3. Global Lore: RAG vector matches retrieving relevant characters or environmental lore.
     """
     # Tier 2: Surrounding chapter context
     para_ctx = await database.get_paragraph_with_context(db, book_id, para_hash)
     surrounding_text = para_ctx["context_text"] if para_ctx else selected_text
 
-    # Tier 3: RAG vector search for relevant context elsewhere in the book
+    # Tier 3: Global RAG vector search for relevant context elsewhere in the book
     rag_chunks = await rag.search_vector_chunks(db, book_id, selected_text, limit=3)
     rag_context = "\n---\n".join([c["text"] for c in rag_chunks if c.get("para_hash") != para_hash])
 
@@ -262,7 +267,9 @@ async def create_scene_prompt(db: aiosqlite.Connection, book_id: int,
 
 
 def _extract_character_entity_name(text: str) -> str:
-    """Extract clean title-case character name from passage text, filtering common sentence-start stopwords."""
+    """
+    Extract a character proper noun from passage text, filtering out standard introductory stopwords.
+    """
     stopwords = {"The", "A", "An", "He", "She", "It", "They", "We", "You", "In", "On", "At", "By", "For", "With", "Suddenly", "Then", "There", "When", "As", "If", "But", "And", "Or"}
     words = re.findall(r'\b[A-Z][a-z]+\b', text)
     filtered = [w for w in words if w not in stopwords and not w.startswith(("Chapter", "Part", "Section"))]
@@ -278,7 +285,9 @@ def _extract_character_entity_name(text: str) -> str:
 
 
 async def generate_entity_bio(entity_name: str, context_text: str) -> str:
-    """Synthesize a concise 2-sentence character bio summary from context text."""
+    """
+    Synthesize a concise 2-sentence background character bio for the Gallery Wiki.
+    """
     provider = get_provider()
     prompt = (
         f"You are a literary wiki editor. Based on the passage context below, write a concise 2-sentence character bio for \"{entity_name}\".\n"
@@ -297,10 +306,8 @@ async def visualize_passage(db: aiosqlite.Connection, book_id: int,
                             selected_text: str, para_hash: str,
                             mode: str = "scene") -> Dict[str, Any]:
     """
-    Generate or fetch cached visualization for a paragraph passage.
-    Uses _image_gen_lock to prevent duplicate concurrent generation for the same passage.
+    Generate or retrieve a cached visual image for a passage.
     """
-    # Check cache in images table
     cached = await database.get_image_by_hash_mode(db, book_id, para_hash, mode)
     if cached:
         return {
@@ -313,17 +320,17 @@ async def visualize_passage(db: aiosqlite.Connection, book_id: int,
             "cached": True,
         }
 
-    # Step 1: Synthesize context-aware art prompt via LLM "Art Director"
+    # Step 1: Synthesize prompt via LLM Art Director
     art_prompt = await create_scene_prompt(db, book_id, selected_text, para_hash, mode)
 
-    # Step 2: Render image using multi-engine pipeline (lock prevents duplicate generation)
+    # Step 2: Render image with concurrency lock
     async with _image_gen_lock:
         image_url = await generate_flux_image(art_prompt, filename_prefix=f"b{book_id}_{para_hash}", mode=mode)
 
-    # Step 3: Store record in SQLite images table
+    # Step 3: Cache in SQLite images table
     img_id = await database.insert_image(db, book_id, para_hash, mode, art_prompt, image_url)
 
-    # Step 4: If character mode, upsert portrait into Gallery for Character Wiki
+    # Step 4: Upsert character portrait into Gallery Wiki if character mode
     if mode == "character":
         try:
             entity_name = _extract_character_entity_name(selected_text)
@@ -348,26 +355,23 @@ async def visualize_passage(db: aiosqlite.Connection, book_id: int,
 async def auto_visualize_chapter(db: aiosqlite.Connection, book_id: int,
                                  chapter_num: int) -> List[Dict[str, Any]]:
     """
-    Automatically identify 1-2 top visual scene paragraphs in a chapter,
-    generate FLUX artwork for them, and cache in chapter_visuals.
+    Scan a chapter upon entry, pick the 1-2 most descriptive scene paragraphs,
+    generate visuals, and cache them for instant retrieval.
     """
-    # Check cached chapter visuals
     cached = await database.list_chapter_images(db, book_id, chapter_num)
     if cached and len(cached) > 0:
         return cached
 
-    # Resolve chapter_id
     chapter_id = await database.resolve_chapter_id(db, book_id, chapter_num)
     if not chapter_id:
         return []
 
     paragraphs = await database.list_paragraphs(db, book_id, chapter_id)
-    # Filter non-empty paragraphs
     valid_paras = [p for p in paragraphs if len(p.get("text", "").strip()) > 80]
     if not valid_paras:
         return []
 
-    # Pick top 1-2 paragraphs for auto-visualization
+    # Format choices for LLM scene selector
     para_choices = [f"[{p['para_hash']}]: {p['text'][:120]}..." for p in valid_paras[:15]]
     
     prompt = (
@@ -388,7 +392,6 @@ async def auto_visualize_chapter(db: aiosqlite.Connection, book_id: int,
     except Exception as e:
         log.warning("Auto scene detection fallback: %s", e)
 
-    # Fallback if LLM parsing failed or picked invalid hashes
     if not chosen_hashes:
         chosen_hashes = [valid_paras[0]["para_hash"]]
         if len(valid_paras) > 3:
@@ -404,7 +407,6 @@ async def auto_visualize_chapter(db: aiosqlite.Connection, book_id: int,
             except Exception as err:
                 log.error("Failed auto visualization for para %s: %s", p["para_hash"], err)
 
-    # Cache results in chapter_visuals table
     if visuals:
         await database.save_chapter_visuals(db, book_id, chapter_num, visuals)
 

@@ -1,11 +1,11 @@
 """
-PageMind — OpenAI-compatible AI Provider Adapter.
+PageMind — OpenAI-Compatible AI Provider Adapter.
 
-Works with:
-  - OpenAI API (gpt-4o-mini, dall-e-3, text-embedding-3-small)
-  - OpenRouter (100+ models via OpenAI-compatible API)
-  - Ollama local (http://localhost:11434/v1)
-  - Any OpenAI-compatible endpoint
+Implements `BaseAIProvider` for any OpenAI REST API format compatible service:
+  - Official OpenAI (gpt-4o-mini, dall-e-3, text-embedding-3-small)
+  - OpenRouter (router connecting 100+ open and proprietary models)
+  - Local Ollama (`http://localhost:11434/v1`)
+  - Any custom endpoint (vLLM, LocalAI, LM Studio)
 """
 from __future__ import annotations
 import base64
@@ -23,18 +23,19 @@ log = logging.getLogger(__name__)
 
 
 def _extract_json(raw: str) -> dict | list:
-    """Robustly extract JSON from text, handling markdown fences, preambles, and conversational text."""
+    """
+    Robust JSON parser extracting structures from raw string responses
+    even if wrapped in markdown code blocks or explanatory commentary.
+    """
     if not raw or not raw.strip():
         raise ValueError("Empty response")
     text = raw.strip()
 
-    # 1. Try direct parse first
     try:
         return json.loads(text)
     except json.JSONDecodeError:
         pass
 
-    # 2. Try markdown fence extraction
     code_block = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
     if code_block:
         try:
@@ -42,7 +43,6 @@ def _extract_json(raw: str) -> dict | list:
         except json.JSONDecodeError:
             pass
 
-    # 3. Find outermost JSON object {...} or array [...]
     first_brace = text.find("{")
     last_brace = text.rfind("}")
     first_bracket = text.find("[")
@@ -63,16 +63,9 @@ def _extract_json(raw: str) -> dict | list:
     raise ValueError(f"Could not parse valid JSON from response: {text[:200]}")
 
 
-
 class OpenAICompatibleProvider(BaseAIProvider):
     """
-    Adapter for any OpenAI-compatible API.
-
-    Presets:
-      - provider="openai"    → api.openai.com
-      - provider="openrouter" → openrouter.ai/api
-      - provider="ollama"    → localhost:11434
-      - provider="custom"    → user-specified base_url
+    Universal HTTP adapter communicating with OpenAI-compatible chat, embedding, and image APIs.
     """
 
     _PRESETS = {
@@ -97,12 +90,14 @@ class OpenAICompatibleProvider(BaseAIProvider):
         self._embedding_model = embedding_model
 
     def _headers(self) -> dict:
+        """Construct standard HTTP authorization and content headers."""
         h = {"Content-Type": "application/json"}
         if self._api_key:
             h["Authorization"] = f"Bearer {self._api_key}"
         return h
 
     async def _post(self, path: str, payload: dict, timeout: float = 60) -> dict:
+        """Execute async POST request to the configured base URL."""
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
                 f"{self._base_url}{path}",
@@ -114,6 +109,7 @@ class OpenAICompatibleProvider(BaseAIProvider):
             return resp.json()
 
     async def generate_text(self, prompt: str, system: str = "") -> str:
+        """Generate text completion using /chat/completions."""
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -127,10 +123,12 @@ class OpenAICompatibleProvider(BaseAIProvider):
         return data["choices"][0]["message"]["content"].strip()
 
     async def generate_json(self, prompt: str, system: str = "") -> dict | list:
+        """Generate and parse structured JSON output."""
         text = await self.generate_text(prompt, system)
         return _extract_json(text)
 
     async def generate_image(self, prompt: str, output_path: str) -> str:
+        """Generate image via /images/generations (DALL-E 3)."""
         data = await self._post("/images/generations", {
             "model": self._image_model,
             "prompt": prompt,
@@ -148,6 +146,7 @@ class OpenAICompatibleProvider(BaseAIProvider):
         return output_path
 
     async def generate_embedding(self, text: str) -> list[float]:
+        """Generate vector embedding via /embeddings."""
         data = await self._post("/embeddings", {
             "model": self._embedding_model,
             "input": text,
@@ -155,6 +154,7 @@ class OpenAICompatibleProvider(BaseAIProvider):
         return data["data"][0]["embedding"]
 
     async def chat(self, messages: list[dict], system: str = "") -> str:
+        """Perform conversational chat completion."""
         api_messages = []
         if system:
             api_messages.append({"role": "system", "content": system})
