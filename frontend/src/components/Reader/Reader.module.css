@@ -4,7 +4,7 @@
 
 .layout {
   display: flex;
-  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: var(--pm-color-bg);
 }
@@ -260,7 +260,7 @@
   flex: 1;
   overflow-y: auto;
   padding: 3rem 1.5rem 5rem;
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
 }
 
 .content {
@@ -851,4 +851,13 @@
   .progressFooter {
     gap: 0.5rem;
   }
+}
+
+@media(max-width:640px){
+  .topBar {padding-inline:8px;gap:4px}
+  .topBarRight {gap:3px;flex-shrink:0}
+  .topBarRight a {white-space:nowrap}
+  .topBarRight [role=group] {display:none!important}
+  .topBarRight .settingsBtn {padding:6px}
+  .chapterIndicator {min-width:0}
 }

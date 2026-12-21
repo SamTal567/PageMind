@@ -11,6 +11,7 @@ export function useHighlight() {
   const handlePointerUp = useCallback(() => {
     // Small delay lets the browser finalise the selection range
     setTimeout(() => {
+      if (document.querySelector('dialog[open], [aria-label="Highlight options"]')) return
       const sel = window.getSelection()
       if (!sel || sel.isCollapsed || !sel.toString().trim()) {
         setSelection(null)
@@ -22,12 +23,17 @@ export function useHighlight() {
       // Find the closest para-hash in the DOM tree
       let node = range.commonAncestorContainer
       if (node.nodeType === Node.TEXT_NODE) node = node.parentNode
+      const page = node.closest('[data-pdf-page]')?.dataset.pdfPage
+      if (!page && !node.closest('[data-reading-anchor]')) return
       const paraWrap = node.closest('[data-para-hash]')
       const paraHash = paraWrap ? paraWrap.getAttribute('data-para-hash') : null
 
       setSelection({
         text: sel.toString().trim(),
-        paraHash,
+        paraHash, page,
+        context: page
+          ? node.closest('.textLayer')?.textContent || ''
+          : node.closest('p, blockquote, h2, h3, dd, dt, pre, li')?.textContent || '',
         range,
         x: rect.left + rect.width / 2,
         y: rect.top,

@@ -115,12 +115,7 @@ class OpenAICompatibleProvider(BaseAIProvider):
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
-        data = await self._post("/chat/completions", {
-            "model": self._text_model,
-            "messages": messages,
-            "temperature": 0.7,
-        })
-        return data["choices"][0]["message"]["content"].strip()
+        return await self.chat(messages)
 
     async def generate_json(self, prompt: str, system: str = "") -> dict | list:
         """Generate and parse structured JSON output."""
@@ -164,9 +159,9 @@ class OpenAICompatibleProvider(BaseAIProvider):
                 "content": m.get("content", ""),
             })
 
-        data = await self._post("/chat/completions", {
-            "model": self._text_model,
-            "messages": api_messages,
-            "temperature": 0.7,
-        })
+        payload = {"model": self._text_model, "messages": api_messages}
+        # Luna rejects custom sampling temperatures.
+        if not self._text_model.startswith("gpt-6-luna"):
+            payload["temperature"] = 0.7
+        data = await self._post("/chat/completions", payload)
         return data["choices"][0]["message"]["content"].strip()

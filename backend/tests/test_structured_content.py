@@ -645,3 +645,14 @@ def test_body_margin_fallback_ignores_large_heading_x_coordinate():
     )
     assert blocks[1]["type"] == "list_item"
     assert blocks[1]["level"] == 0
+
+
+def test_glyph_and_parenthesized_markers_need_no_renumbering():
+    blocks = classify_page_lines(
+        [line("●First item", y=65), line("(c) Next item", y=90),
+         line("Body follows.", y=148, x=90, break_before=True)],
+        body_size=10.5, heading_levels={}, scene_break_ys=[],
+    )
+    assert [(b["type"], b.get("marker")) for b in blocks] == [
+        ("list_item", "●"), ("list_item", "(c)"), ("paragraph", None)
+    ]

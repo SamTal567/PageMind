@@ -1,3 +1,4 @@
+import { groupWords } from '../utils/pace'
 import { useEffect, useRef, useCallback } from 'react'
 import { useRsvpStore } from '../store'
 
@@ -39,24 +40,28 @@ export function useRSVP() {
 
     const scheduleNext = () => {
       const { currentWordIndex: idx, words: ws, pause, wpm: currentWpm } = useRsvpStore.getState()
-      if (idx >= ws.length - 1) {
+      const group = groupWords(ws,idx,store.phrases)
+      if (idx >= ws.length) {
         pause()
         return
       }
 
-      const activeWord = ws[idx] ?? ''
-      const delay = getWordDelay(activeWord, currentWpm)
+      const delay = group.reduce((ms,word)=>ms+getWordDelay(word,currentWpm),0)
 
       intervalRef.current = setTimeout(() => {
-        useRsvpStore.getState().stepForward()
-        scheduleNext()
+        if(idx+group.length>=ws.length){
+          useRsvpStore.getState().setWordIndex(ws.length-1)
+          pause()
+          return
+        }
+        useRsvpStore.getState().setWordIndex(idx+group.length)
       }, delay)
     }
 
     scheduleNext()
 
     return () => clearTimeout(intervalRef.current)
-  }, [isPlaying, wpm, getWordDelay])
+  }, [isPlaying, wpm, getWordDelay, store.phrases, currentWordIndex])
 
 
   /**
@@ -87,7 +92,7 @@ export function useRSVP() {
     }
   }, [])
 
-  const currentWord = words[currentWordIndex] ?? ''
+  const currentWord = groupWords(words,currentWordIndex,store.phrases).join(' ')
   const orp = splitWordORP(currentWord)
   const progress = words.length ? currentWordIndex / words.length : 0
 

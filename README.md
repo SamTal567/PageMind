@@ -1,8 +1,12 @@
 # PageMind
 
-**AI-powered reading companion for novels and motivational books.** PageMind enriches the reading experience with AI scene visualization, a vocabulary-building word deck, an intelligent chatbot that knows your book, and deep annotation tools — all wrapped in a beautiful, distraction-free reader with three themes (Light, Sepia, Dark) and RSVP speed-reading mode.
+**A reading companion for putting language into practice.** Read PDFs and EPUBs, save useful phrases, rehearse conversations and check recall. PageMind includes a structured reader, an original PDF view, annotations and RSVP speed reading.
 
-> PageMind is built for narrative and motivational prose. It is explicitly *not* designed for technical books, finance books, or reference material.
+## Working with an AI agent
+
+Start at [AGENTS.md](AGENTS.md). Run `python scripts/agent.py context` for a live checkout summary, the handoff and a guide to the code. For tools without repository instructions, use `python scripts/agent.py context --portable` and share the reviewed output as the opening prompt. Keep private content out of shared prompts.
+
+Use `python scripts/agent.py check` to find stale links or routes and `python scripts/agent.py test all` to run the project checks. See [setup](docs/agent-map.md#setup) for focused tests and an isolated API.
 
 ---
 
@@ -12,8 +16,6 @@
 |------|---------|-------|
 | Node.js | 20+ | [nodejs.org](https://nodejs.org) |
 | Python | 3.11+ | [python.org](https://python.org) |
-| Calibre | latest | For EPUB export — [calibre-ebook.com](https://calibre-ebook.com) |
-| Google AI Studio key | — | Free at [aistudio.google.com](https://aistudio.google.com) |
 
 ---
 
@@ -25,14 +27,15 @@ git clone <repo-url> pagemind
 cd pagemind
 
 # 2. Frontend dependencies
-cd frontend && npm install && cd ..
+npm --prefix frontend ci
 
 # 3. Backend dependencies
-cd backend && pip install -r requirements.txt && cd ..
+python -m venv .venv
+source .venv/bin/activate  # PowerShell uses .\.venv\Scripts\Activate.ps1
+python -m pip install -r backend/requirements.txt pytest
 
-# 4. Environment
-cp .env.example .env
-# Edit .env — fill in GEMINI_API_KEY (required)
+# 4. Optional provider configuration is documented in docs/reader-tools.md.
+# Local import and reading require no API keys.
 ```
 
 ---
@@ -42,7 +45,7 @@ cp .env.example .env
 **Terminal 1 — Backend**
 ```bash
 cd backend
-uvicorn main:app --reload
+python -m uvicorn main:app --reload
 # API runs at http://localhost:8000
 # Docs at  http://localhost:8000/docs
 ```
@@ -54,7 +57,7 @@ npm run dev
 # App runs at http://localhost:5173
 ```
 
-Open [http://localhost:5173](http://localhost:5173) and upload a PDF to get started.
+Open [http://localhost:5173](http://localhost:5173) and upload a PDF or [DRM-free EPUB](docs/reader-tools.md#epub-import) to get started.
 
 ---
 
@@ -65,19 +68,21 @@ Open [http://localhost:5173](http://localhost:5173) and upload a PDF to get star
 | **PDF Reader** | Page-accurate rendering via react-pdf, three themes, adjustable font size |
 | **RSVP Mode** | Full-screen word-flash reader, 100–800 WPM, ORP-anchored, persisted speed |
 | **3-Color Highlights** | Yellow = quote, Green = word deck, Pink = visualize |
-| **Scene Visualizer** | Pink-highlight any passage → Gemini Flash → Imagen 3 image, 4 modes |
+| **Illustrate** | Optional fal integration for selected passages, disabled by default |
 | **Word Deck** | Green-highlight a word → AI definition, flip-card quiz, spaced repetition |
 | **Chapter Quiz** | AI-generated 5-7 questions per chapter (MCQ, fill-in-the-blank, context) |
 | **Slang Scanner** | Auto-detects slang/idioms per chapter with real-life usage examples |
 | **Paragraph Annotations** | Right-click any paragraph → typed note + emoji reactions |
 | **AI Chatbot** | Floating sidebar, knows your book, highlights, notes, and word deck |
 | **Character Gallery** | Auto-populates as you visualize named characters and places |
-| **EPUB Export** | Convert any uploaded PDF to clean EPUB via Calibre |
-| **PWA** | Installs as an Android app directly from Chrome |
+| **EPUB Import** | Read reflowable EPUB 2 and 3 books with chapter navigation and embedded images |
+| **Communication practice** | Coach, audio, phrase practice and Lab role-play |
 
 ---
 
-## Build phases
+## Original build plan
+
+These phases record early proposals. See [reader tools](docs/reader-tools.md) for implemented workflows and current limits.
 
 | Phase | Name | Deliverables |
 |-------|------|-------------|
@@ -95,7 +100,7 @@ Open [http://localhost:5173](http://localhost:5173) and upload a PDF to get star
 
 - **Frontend**: React 18 + Vite + Zustand + react-pdf + axios
 - **Backend**: FastAPI + PyMuPDF + aiosqlite + python-multipart
-- **AI**: Google Generative AI SDK (`gemini-2.0-flash` + `imagen-3.0-generate-002`)
+- **AI**: See [providers and settings](docs/reader-tools.md#local-configuration)
 - **Styling**: CSS variables + CSS Modules (no Tailwind)
 - **Storage**: SQLite (data) + filesystem (PDFs, images, EPUBs)
 - **Desktop** *(later)*: Tauri (Rust shell, same React frontend)

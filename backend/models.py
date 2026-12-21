@@ -9,7 +9,7 @@ These schemas provide:
 """
 from __future__ import annotations
 from typing import Annotated, Optional, List, Any, Literal, Union
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -22,14 +22,23 @@ class BookRecord(BaseModel):
     Maps directly to rows in the SQLite 'books' table.
     """
     id: int = Field(..., description="Unique integer primary key of the book.")
-    title: str = Field(..., description="Title of the book (extracted from PDF or edited).")
+    title: str = Field(..., description="Title of the book (extracted from the book or edited).")
     author: Optional[str] = Field(None, description="Author name (extracted or fetched).")
     cover_url: Optional[str] = Field(None, description="URL or thumbnail link to the book cover image.")
-    file_path: str = Field(..., description="Absolute/relative filesystem path to the stored PDF file.")
+    file_path: str = Field(..., description="Absolute/relative filesystem path to the stored book file.")
     added_at: str = Field(..., description="ISO 8601 timestamp when the book was uploaded.")
+    chapters_count: int = 0
+    quiz_attempts: int = 0
+    quiz_points: int = 0
+    quiz_possible: int = 0
     last_read_at: Optional[str] = Field(None, description="ISO timestamp of the user's latest reading session.")
     progress_chapter: int = Field(0, description="Last recorded active chapter number (1-indexed).")
     progress_para: int = Field(0, description="Last recorded active paragraph index.")
+
+    @computed_field
+    @property
+    def format(self) -> Literal["pdf", "epub"]:
+        return "epub" if self.file_path.lower().endswith(".epub") else "pdf"
 
 
 class BookUpdate(BaseModel):
@@ -43,10 +52,11 @@ class BookUpdate(BaseModel):
 
 class BookUploadResponse(BaseModel):
     """
-    Response returned immediately after a PDF is uploaded and parsed into chapters.
+    Response returned immediately after a book is uploaded and parsed into chapters.
     """
+    format: Literal["pdf", "epub"] = "pdf"
     id: int = Field(..., description="Assigned book ID in the database.")
-    title: str = Field(..., description="Detected title from PDF metadata or filename.")
+    title: str = Field(..., description="Detected title from book metadata or filename.")
     author: Optional[str] = Field(None, description="Detected author name.")
     cover_url: Optional[str] = Field(None, description="Cover image URL if discovered during parsing.")
     chapters_count: int = Field(..., description="Total number of distinct chapters detected by the parser.")
@@ -431,6 +441,7 @@ class ChatResponse(BaseModel):
     """
     Assistant response containing synthesized answer and any optional tool invocations.
     """
+    sources: list[dict] = Field(default_factory=list)
     role: str = Field("assistant", description="Message author role.")
     content: str = Field(..., description="Markdown-formatted assistant response.")
     tool_calls: Optional[List[Any]] = Field(None, description="Optional agent tool calls.")

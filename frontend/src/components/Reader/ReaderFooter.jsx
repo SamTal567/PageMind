@@ -3,6 +3,7 @@ import { useReaderStore } from '../../store'
 import styles from './ReaderFooter.module.css'
 
 export default function ReaderFooter({
+  pdf,
   toolbarHidden,
   currentChapter,
   totalChapters,
@@ -25,7 +26,7 @@ export default function ReaderFooter({
 
         <div className={styles.divider} />
 
-        {/* Font size controls */}
+        {!pdf && <>
         <button
           className={styles.iconBtn}
           onClick={() => setFontSize(fontSize - 1)}
@@ -55,25 +56,23 @@ export default function ReaderFooter({
           <span className={styles.timeLeft}>~{minutesLeft} min</span>
         )}
 
-        {/* Slang & Quiz Action Triggers */}
+        </>}
         <button
-          className={styles.rsvpBtn}
-          style={{ background: 'rgba(236, 72, 153, 0.15)', borderColor: 'rgba(236, 72, 153, 0.3)', color: '#f472b6' }}
+          className={styles.studyBtn}
           onClick={onOpenSlang}
           title="Scan chapter slang & idioms"
           aria-label="Open slang deck"
         >
-          🔥 Slang
+          Phrases
         </button>
 
         <button
-          className={styles.rsvpBtn}
-          style={{ background: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)', color: '#34d399' }}
+          className={styles.studyBtn}
           onClick={onOpenQuiz}
           title="Take chapter quiz"
           aria-label="Open chapter quiz"
         >
-          📝 Quiz
+          Quiz
         </button>
 
         {/* RSVP */}
@@ -84,7 +83,7 @@ export default function ReaderFooter({
             title="Speed read this chapter"
             aria-label="Open RSVP speed reader"
           >
-            ⚡ RSVP
+            RSVP
           </button>
         )}
       </div>

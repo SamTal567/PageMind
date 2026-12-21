@@ -13,6 +13,7 @@ function SemanticList({ items, annotationProps, highlights }) {
         {list.items.map(({ value, children }, itemIndex) => (
           <li
             className={styles.listItem}
+            value={list.kind === 'ordered' && /^\d+\.$/.test(value.marker) ? parseInt(value.marker, 10) : undefined}
             data-list-marker={value.marker}
             key={`${value.para_hash}:${value.index ?? itemIndex}`}
           >
@@ -42,6 +43,7 @@ export default function StructuredTextBlock({
 }) {
   const annotationProps = (unit) => ({
     paraHash: unit.para_hash,
+    paraIndex: unit.index,
     bookId,
     chapterId,
     annotation: annotationMap[unit.para_hash],
@@ -51,7 +53,11 @@ export default function StructuredTextBlock({
   switch (block.type) {
     case 'heading': {
       const Heading = block.level === 3 ? 'h3' : 'h2'
-      return <Heading className={styles.heading}>{block.text}</Heading>
+      return (
+        <Heading className={styles.heading} data-reading-anchor data-para-index={block.index} data-para-hash={block.para_hash}>
+          {applyHighlights(block.text, highlights)}
+        </Heading>
+      )
     }
     case 'paragraph':
       return (

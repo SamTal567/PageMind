@@ -7,9 +7,9 @@ import re
 from typing import Any
 
 
-_UNORDERED_MARKER_RE = re.compile(r"^\s*([•◦▪‣*-])\s+(.+)$")
+_UNORDERED_MARKER_RE = re.compile(r"^\s*([•◦▪‣●○■□◆❖➢►✓✔·\uf0b7]|[*–-](?=\s))\s*(\S.*)$")
 _ORDERED_MARKER_RE = re.compile(
-    r"^\s*((?:\d+|[A-Za-z]|[ivxlcdm]+)[.)])\s+(.+)$", re.I
+    r"^\s*(\((?:\d{1,3}|[a-z]|[ivxlcdm]+)\)|(?:\d{1,3}|[a-z]|[ivxlcdm]+)[.)])\s+(.+)$", re.I
 )
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,7 @@ class LayoutLine:
     flags: int
     paragraph_break_before: bool = False
     source_ordinal: int = -1
+    content_x: float | None = None
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,8 @@ def _font_traits(line: LayoutLine) -> tuple[bool, bool, bool]:
 def _marker_parts(line: LayoutLine) -> tuple[str, str, str] | None:
     unordered = _UNORDERED_MARKER_RE.match(line.text)
     if unordered:
-        return "unordered", unordered.group(1), unordered.group(2)
+        glyph = unordered.group(1)
+        return "unordered", "•" if glyph == "\uf0b7" else glyph, unordered.group(2)
     ordered = _ORDERED_MARKER_RE.match(line.text)
     if ordered:
         return "ordered", ordered.group(1), ordered.group(2)
@@ -96,6 +98,7 @@ def classify_page_lines(
     heading_levels: dict[str, int],
     scene_break_ys: list[float],
     body_margin_x: float | None = None,
+    media_tops: tuple[float, ...] = (),
 ) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     prose: list[LayoutLine] = []
@@ -115,7 +118,22 @@ def classify_page_lines(
         )
         if bookmark_level is not None:
             return max(2, min(3, int(bookmark_level)))
-        return 3 if font_heading else None
+        # Avoid promoting short sentences, list markers and bold definition labels.
+        if _marker_parts(line) or not line.text.strip() or line.text.endswith((".", "!", "?")):
+            return None
+        bold, italic, mono = _font_traits(line)
+        prominent = (
+            bold and not italic and not mono and len(line.text.split()) <= 12
+            and (index == 0 or previous_gap >= body_size * 1.65)
+            and next_gap >= body_size * 1.25
+            and (line.size >= body_size * 1.08 or (
+                line.size >= body_size * 0.98 and next_gap >= body_size * 1.6
+                and abs(lines[index + 1].x - line.x) < body_size
+            ))
+        )
+        if font_heading or prominent:
+            return 2 if line.size >= body_size * 1.65 else 3
+        return None
 
     heading_levels_by_line = [heading_level_at(index) for index in range(len(lines))]
     if body_margin_x is None:
@@ -135,15 +153,26 @@ def classify_page_lines(
         if any(current.y < coordinate < following.y for coordinate in scene_coordinates):
             scene_after.add(index)
 
+    # Keep original Y positions only until images have been anchored.
+    media_after = {
+        i for i, (left, right) in enumerate(zip(lines, lines[1:]))
+        if any(left.y < top <= right.y for top in media_tops)
+    }
+
+    def emit(block: dict, top: float) -> None:
+        if media_tops:
+            block["_top"] = top
+        blocks.append(block)
+
     def flush_prose() -> None:
         if not prose:
             return
-        blocks.append(
+        emit(
             {
                 "type": "paragraph",
                 "text": _join_reflow_text([item.text for item in prose]),
                 "page": prose[0].page,
-            }
+            }, prose[0].y
         )
         prose.clear()
 
@@ -151,6 +180,7 @@ def classify_page_lines(
         return (
             next_index < len(lines)
             and previous_index not in scene_after
+            and previous_index not in media_after
             and lines[previous_index].page == lines[next_index].page
         )
 
@@ -158,14 +188,17 @@ def classify_page_lines(
     list_run_open = False
     tolerance = body_size * 0.6
     while index < len(lines):
+        if index - 1 in media_after:
+            flush_prose()
+            list_run_open = False
         if index and index - 1 in scene_after:
             flush_prose()
-            blocks.append(
+            emit(
                 {
                     "type": "scene_break",
                     "text": "* * *",
                     "page": lines[index - 1].page,
-                }
+                }, lines[index - 1].y
             )
             list_run_open = False
 
@@ -173,13 +206,13 @@ def classify_page_lines(
         heading_level = heading_levels_by_line[index]
         if heading_level is not None:
             flush_prose()
-            blocks.append(
+            emit(
                 {
                     "type": "heading",
                     "text": line.text.strip(),
                     "level": heading_level,
                     "page": line.page,
-                }
+                }, line.y
             )
             index += 1
             list_run_open = False
@@ -197,12 +230,12 @@ def classify_page_lines(
                 end += 1
             if end - index >= 2:
                 flush_prose()
-                blocks.append(
+                emit(
                     {
                         "type": "code",
                         "text": "\n".join(item.text for item in lines[index:end]),
                         "page": line.page,
-                    }
+                    }, line.y
                 )
                 index = end
                 list_run_open = False
@@ -211,7 +244,7 @@ def classify_page_lines(
         marker = _marker_parts(line)
         if marker is not None:
             list_kind, marker_text, item_text = marker
-            content_indent = line.x + max(
+            content_indent = line.content_x or line.x + max(
                 body_size, len(marker_text) * body_size * 0.55
             )
             end = index + 1
@@ -220,6 +253,7 @@ def classify_page_lines(
                 and heading_levels_by_line[end] is None
                 and _marker_parts(lines[end]) is None
                 and not _font_traits(lines[end])[2]
+                and 0 < lines[end].y - lines[end-1].y <= body_size * 1.95
                 and abs(lines[end].x - content_indent) <= tolerance
             ):
                 end += 1
@@ -228,9 +262,10 @@ def classify_page_lines(
                 run_can_cross(index, index + 1)
                 and _marker_parts(lines[index + 1]) is not None
             )
-            if has_hanging_continuation or next_is_marker or list_run_open:
+            unambiguous = list_kind == "unordered" and marker_text not in {"-", "–", "*", "·"}
+            if unambiguous or has_hanging_continuation or next_is_marker or list_run_open:
                 flush_prose()
-                blocks.append(
+                emit(
                     {
                         "type": "list_item",
                         "list_kind": list_kind,
@@ -243,7 +278,7 @@ def classify_page_lines(
                             + [item.text for item in lines[index + 1 : end]]
                         ),
                         "page": line.page,
-                    }
+                    }, line.y
                 )
                 index = end
                 list_run_open = True
@@ -278,7 +313,7 @@ def classify_page_lines(
                 definition_end += 1
         if definition_end - index - 1 >= 2:
             flush_prose()
-            blocks.append(
+            emit(
                 {
                     "type": "definition",
                     "label": line.text.strip(),
@@ -286,7 +321,7 @@ def classify_page_lines(
                         [item.text for item in lines[index + 1 : definition_end]]
                     ),
                     "page": line.page,
-                }
+                }, line.y
             )
             index = definition_end
             list_run_open = False
@@ -328,20 +363,22 @@ def classify_page_lines(
                     quote_end = index + 1
         if quote_end - index >= 2:
             flush_prose()
-            blocks.append(
+            emit(
                 {
                     "type": "quote",
                     "text": _join_reflow_text(
                         [item.text for item in lines[index:quote_end]]
                     ),
                     "page": line.page,
-                }
+                }, line.y
             )
             index = quote_end
             list_run_open = False
             continue
 
-        if line.paragraph_break_before:
+        if line.paragraph_break_before or (
+            prose and line.size <= body_size * 1.1 and line.y - prose[-1].y > body_size * 2.5
+        ):
             flush_prose()
         prose.append(line)
         index += 1
@@ -356,6 +393,7 @@ def extract_chapter_blocks(
     *,
     body_size: float,
     chapter_title: str,
+    media_by_page: dict | None = None,
 ) -> list[dict[str, Any]]:
     """Classify ordered chapter-owned page fragments with local fallback."""
     del chapter_title
@@ -369,6 +407,10 @@ def extract_chapter_blocks(
                     heading_levels=fragment.heading_levels,
                     scene_break_ys=list(fragment.scene_break_ys),
                     body_margin_x=fragment.body_margin_x,
+                    media_tops=tuple(
+                        item["bbox"][1] for item in (media_by_page or {}).get(fragment.page, [])
+                        if item.get("bbox")
+                    ),
                 )
             )
         except Exception:

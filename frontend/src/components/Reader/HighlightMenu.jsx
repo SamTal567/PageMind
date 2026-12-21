@@ -2,10 +2,17 @@ import { useEffect, useCallback, useState } from 'react'
 import { useUiStore, useReaderStore, useRsvpStore } from '../../store'
 import { saveHighlight } from '../../api/highlights'
 import { defineWord } from '../../api/wordDeck'
-import { generateVisualization } from '../../api/visualizer'
+import Illustrate from './Illustrate'
 import styles from './HighlightMenu.module.css'
 
+import Study from './Study'
+import { addPhrase, saveMessage } from '../../utils/phrases'
+
 const ACTIONS = [
+  { id: 'save-phrase', label: 'Save phrase', accent: 'var(--pm-color-accent)' },
+  { id: 'lab', label: 'Practise', accent:'#286456' },
+  { id: 'pink', label: 'Illustrate', accent:'#b55452' },
+  { id: 'study', label: 'Coach & audio', accent: '#377863' },
   { id: 'yellow',   label: 'Save Quote', color: 'var(--pm-color-highlight-yellow)', accent: '#D4A100' },
   { id: 'green',    label: 'Define',     color: 'var(--pm-color-highlight-green)',  accent: '#2E8B57' },
   { id: 'rsvp',     label: 'Speed Read', color: 'var(--pm-color-bg-tertiary)',      accent: '#6366F1' },
@@ -35,6 +42,8 @@ export default function HighlightMenu({ bookId, onHighlightSaved }) {
     }
   }, [activeModal, onKeyDown])
 
+  if (activeModal === 'illustrate') return <Illustrate bookId={bookId} text={modalPayload.text} close={closeModal} open={openModal}/>
+  if (activeModal === 'study') return <Study text={modalPayload.text} close={closeModal} />
   if (activeModal !== 'highlight-menu') return null
 
   const selectedText = modalPayload?.text || ''
@@ -49,15 +58,25 @@ export default function HighlightMenu({ bookId, onHighlightSaved }) {
     return Math.abs(hash).toString(16).slice(0, 8)
   }
 
-  const paraHash = modalPayload?.paraHash || (selectedText ? getStableHash(selectedText) : 'fallback')
+  const paraHash = modalPayload?.page ? 'pdf-'+modalPayload.page+'-'+getStableHash(selectedText) : modalPayload?.paraHash || (selectedText ? getStableHash(selectedText) : 'fallback')
 
   // Clamp popup position to stay comfortably within the browser viewport
-  const rawX = modalPayload?.x ?? 300
   const rawY = modalPayload?.y ?? 200
-  const clampedX = Math.max(120, Math.min(rawX, window.innerWidth - 120))
-  const clampedY = rawY < 75 ? rawY + 35 : rawY // Flip below selection if too close to top
+  const clampedX = window.innerWidth / 2
+  const clampedY = Math.min(window.innerHeight - 10, Math.max(175, rawY - 10))
 
   async function handleAction(colorId) {
+    if (colorId === 'save-phrase') {
+      const result = addPhrase(selectedText, {
+        bookId, chapter: currentChapter, page: modalPayload.page, context: modalPayload.context,
+      })
+      addToast(saveMessage(result), result.error ? 'error' : result.changed ? 'success' : 'info')
+      window.getSelection()?.removeAllRanges()
+      return closeModal()
+    }
+    if (colorId === 'study') return openModal('study', { text: selectedText })
+    if (colorId === 'lab') return openModal('lab',{text:selectedText})
+    if (colorId === 'pink') return openModal('illustrate',{text:selectedText})
     setLoading(colorId)
 
     try {
@@ -96,15 +115,6 @@ export default function HighlightMenu({ bookId, onHighlightSaved }) {
         openRsvp()
         closeModal()
         return
-      } else if (colorId === 'pink') {
-        const result = await generateVisualization({
-          bookId: Number(bookId),
-          selectedText,
-          mode: 'scene',
-          paraHash,
-        })
-        openModal('visualizer-result', { imageUrl: result.image_url, prompt: result.prompt, text: selectedText })
-        return // don't close modal — open a new one
       } else if (colorId === 'annotate') {
         openModal('annotate', { text: selectedText, paraHash })
         return

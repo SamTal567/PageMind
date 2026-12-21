@@ -8,6 +8,8 @@ import {
   getPdfMediaFrameStyle,
   getReadingAnchors,
   readSavedChapter,
+  pdfPosition,
+  libraryPosition,
   resolveReadingPosition,
   saveCurrentChapter,
   serializeReadingPosition,
@@ -226,4 +228,28 @@ test('falls back to chapter one for invalid saved chapter values', () => {
   assert.equal(readSavedChapter(storage, 8, 12), 1)
   assert.equal(readSavedChapter(storage, 9, 12), 1)
   assert.equal(readSavedChapter(storage, 10, 12), 1)
+})
+
+
+test('restores a repeated paragraph at the saved index even when text hashes match', () => {
+  const blocks = [0, 1, 2].map(index => ({ type: 'paragraph', para_hash: 'repeat', index }))
+  assert.equal(resolveReadingPosition(serializeReadingPosition(blocks[2], 2), blocks).blockIndex, 2)
+  assert.equal(resolveReadingPosition(JSON.stringify({version: 2, paraHash: 'repeat'}), blocks).blockIndex, 0)
+})
+
+
+test('opening the first chapter does not mark a single-chapter book as read', () => {
+  const book = {id: 4, progress_chapter: 1, chapters_count: 1}
+  const values = {}
+  const storage = {getItem: key => values[key] ?? null}
+  assert.equal(libraryPosition(storage, book).ratio, 0)
+  values.pm_scroll_4_1 = serializeReadingPosition({para_hash: 'p'}, 0, 0.42)
+  assert.equal(libraryPosition(storage, book).ratio, 0.42)
+  values.pm_pdf_resume_4 = JSON.stringify({page: 3, total: 10})
+  assert.deepEqual(libraryPosition(storage, book), {label: 'PDF page 3 of 10', ratio: 0.3})
+  assert.equal(libraryPosition(storage, {...book, format:'epub'}).ratio, 0.42)
+  for (const bad of ['{}', 'broken', '{"page":0,"total":10}', '{"page":11,"total":10}']) {
+    values.pm_pdf_resume_4 = bad
+    assert.equal(pdfPosition(storage, 4), null)
+  }
 })

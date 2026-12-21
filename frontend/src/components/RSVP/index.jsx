@@ -1,3 +1,4 @@
+import Practice from './Practice'
 import { useEffect, useCallback } from 'react'
 import { useRsvpStore } from '../../store'
 import { useRSVP } from '../../hooks/useRSVP'
@@ -12,7 +13,7 @@ export default function RSVP() {
 
   // Keyboard shortcuts
   const onKeyDown = useCallback((e) => {
-    if (!isOverlayOpen) return
+    if (!isOverlayOpen || (e.code!=='Escape' && e.target.closest('textarea,input,button'))) return
     switch (e.code) {
       case 'Space':
         e.preventDefault()
@@ -54,6 +55,7 @@ export default function RSVP() {
           title={isPlaying ? "Click to Pause" : "Click to Play"}
           style={{ cursor: 'pointer', userSelect: 'none' }}
         >
+          {currentWord.includes(' ') ? <strong style={{fontSize:'clamp(20px,4vw,34px)'}}>{currentWord}</strong> : <>
           <div className={styles.orpGuide} aria-hidden="true" />
           <div className={styles.wordDisplay} aria-live="polite" aria-atomic="true">
             <div className={styles.leftCol}>
@@ -63,8 +65,9 @@ export default function RSVP() {
             <div className={styles.rightCol}>
               <span className={styles.wordAfter}>{orp.after}</span>
             </div>
-          </div>
+          </div></>}
         </div>
+        <Practice/>
 
         {/* Word counter */}
         <span className={styles.wordCounter}>
@@ -132,7 +135,7 @@ export default function RSVP() {
             type="range"
             min={100}
             max={800}
-            step={25}
+            step={5}
             value={wpm}
             onChange={(e) => setWpm(Number(e.target.value))}
             className={styles.wpmSlider}

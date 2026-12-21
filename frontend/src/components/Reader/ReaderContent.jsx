@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react'
+import React, { useEffect, useLayoutEffect } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 
 import InlineVisual from './InlineVisual'
@@ -7,7 +7,7 @@ import StructuredTextBlock from './StructuredTextBlock'
 import { useReaderStore } from '../../store'
 import {
   estimateContentBlockSize,
-  findFirstVisibleParagraphIndex,
+  getReadingAnchors,
   getContentBlockKey,
   resolveReadingPosition,
   serializeReadingPosition,
@@ -30,7 +30,8 @@ export default function ReaderContent({
   bookId,
   currentBook,
   minutesLeft,
-  containerRef
+  containerRef,
+  onOpenPage,
 }) {
   const { setCurrentChapter } = useReaderStore()
 
@@ -67,86 +68,84 @@ export default function ReaderContent({
     if (chapterLoading || !chapterText || !virtualizer) return
 
     const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
-    const saved = localStorage.getItem(scrollKey)
+    const jump = sessionStorage.getItem(scrollKey)
+    const saved = jump || localStorage.getItem(scrollKey)
     const resolved = resolveReadingPosition(saved, blocksToRender)
     if (resolved === null) return
-    let firstFrameId = null
-    let secondFrameId = null
-    const timeoutId = setTimeout(() => {
+    let frame
+    let cleanup
+    let attempts = 0
+    const align = () => {
+      const el = containerRef.current
+      if (!el) return
+      const row = el.querySelector('[data-index="' + resolved.blockIndex + '"]')
+      if (!row) {
+        if (++attempts < 8) frame = requestAnimationFrame(align)
+        return
+      }
+      const targets = [...row.querySelectorAll('[data-reading-anchor]')]
+      const position = saved.startsWith('{') ? JSON.parse(saved) : null
+      const anchor = targets.find(node => node.dataset.paraHash === resolved.childHash &&
+        node.dataset.paraIndex === String(position?.paraIndex)) ||
+        targets.find(node => node.dataset.paraHash === resolved.childHash) || row
+      const offset = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top
+      if (Number.isFinite(offset)) el.scrollTop += offset - 16
+      if (jump) {
+        sessionStorage.removeItem(scrollKey)
+        anchor.dataset.jumpTarget = 'true'
+        cleanup = setTimeout(() => delete anchor.dataset.jumpTarget, 3500)
+      }
+    }
+    frame = requestAnimationFrame(() => {
       virtualizer.scrollToIndex(resolved.blockIndex, { align: 'start' })
-      if (!resolved.childHash) return
-
-      firstFrameId = requestAnimationFrame(() => {
-        virtualizer.measure()
-        secondFrameId = requestAnimationFrame(() => {
-          const el = containerRef.current
-          if (!el) return
-          const anchor = Array.from(el.querySelectorAll('[data-reading-anchor]'))
-            .find((node) => node.dataset.paraHash === resolved.childHash)
-          if (!anchor) return
-
-          const offset = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top
-          if (Number.isFinite(offset)) el.scrollTop += offset
-        })
-      })
-    }, 50)
+      frame = requestAnimationFrame(align)
+    })
     return () => {
-      clearTimeout(timeoutId)
-      if (firstFrameId !== null) cancelAnimationFrame(firstFrameId)
-      if (secondFrameId !== null) cancelAnimationFrame(secondFrameId)
+      cancelAnimationFrame(frame)
+      clearTimeout(cleanup)
     }
   }, [bookId, currentChapter, chapterLoading, chapterText, chapterBlocks, chapterParagraphs, virtualizer])
 
-  // 2. Save scroll position debounced on scroll event
-  useEffect(() => {
+  // Read the actual visible anchor. The virtual list starts below a variable
+  // title and can contain media or multiple paragraphs per row.
+  useLayoutEffect(() => {
     const el = containerRef.current
     if (!el || chapterLoading || !chapterText) return
-
-    let timeoutId = null
-    const handleScroll = () => {
-      clearTimeout(timeoutId)
-      timeoutId = setTimeout(() => {
-        const items = virtualizer.getVirtualItems()
-        const visibleIndex = findFirstVisibleParagraphIndex(
-          items,
-          blocksToRender,
-          el.scrollTop,
-          el.scrollTop + el.clientHeight,
-        )
-        if (visibleIndex !== null) {
-          const block = blocksToRender[visibleIndex]
-          let readingAnchor = block
-
-          if (block.type === 'list') {
-            const containerBounds = el.getBoundingClientRect()
-            const blockElement = Array.from(el.querySelectorAll('[data-index]'))
-              .find((node) => node.dataset.index === String(visibleIndex))
-            const visibleChild = Array.from(blockElement?.querySelectorAll('[data-reading-anchor]') ?? [])
-              .find((node) => {
-                const bounds = node.getBoundingClientRect()
-                return bounds.bottom > containerBounds.top && bounds.top < containerBounds.bottom
-              })
-            readingAnchor = block.items.find(
-              (item) => item.para_hash === visibleChild?.dataset.paraHash,
-            )
-          }
-
-          if (!readingAnchor) return
-          const scrollKey = `pm_scroll_${bookId}_${currentChapter}`
-          localStorage.setItem(
-            scrollKey,
-            serializeReadingPosition(readingAnchor, visibleIndex),
-          )
-        }
-      }, 300)
+    const key = 'pm_scroll_' + bookId + '_' + currentChapter
+    let timer
+    const save = () => {
+      if (!timer) return
+      clearTimeout(timer)
+      timer = null
+      if (el.scrollTop <= 1) {
+        localStorage.removeItem(key)
+        return
+      }
+      const bounds = el.getBoundingClientRect()
+      const visible = Array.from(el.querySelectorAll('[data-reading-anchor]')).find(node => {
+        const rect = node.getBoundingClientRect()
+        return rect.bottom > bounds.top + 3 && rect.top < bounds.bottom
+      })
+      if (!visible) return
+      const index = Number(visible.closest('[data-index]')?.dataset.index)
+      const items = getReadingAnchors(blocksToRender[index])
+      const anchor = items.find(item => item.index === Number(visible.dataset.paraIndex)) ??
+        items.find(item => item.para_hash === visible.dataset.paraHash)
+      const fraction = el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight)
+      if (anchor) localStorage.setItem(key, serializeReadingPosition(anchor, index, fraction))
     }
-
-    el.addEventListener('scroll', handleScroll, { passive: true })
+    const onScroll = () => {
+      clearTimeout(timer)
+      timer = setTimeout(save, 200)
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('pagehide', save)
     return () => {
-      clearTimeout(timeoutId)
-      el.removeEventListener('scroll', handleScroll)
+      save()
+      el.removeEventListener('scroll', onScroll)
+      window.removeEventListener('pagehide', save)
     }
-  }, [containerRef, bookId, currentChapter, chapterLoading, chapterText, chapterBlocks, chapterParagraphs, virtualizer])
+  }, [containerRef, bookId, currentChapter, chapterLoading, chapterText, chapterBlocks, chapterParagraphs])
 
   // Chapter navigation
   const handlePrevChapter = () => {
@@ -207,7 +206,7 @@ export default function ReaderContent({
                   }}
                 >
                   {block.type === 'image' || block.type === 'table' ? (
-                    <PdfMediaBlock block={block} />
+                    <PdfMediaBlock block={block} onOpenPage={onOpenPage} />
                   ) : (
                     <StructuredTextBlock
                       block={block}

@@ -237,3 +237,7 @@
   .card { animation: none; }
   .progressFill { transition: none; }
 }
+
+.card {min-width:0;max-width:94vw;max-height:92dvh;overflow:auto}
+.card textarea{width:100%;color:inherit;background:transparent;border:1px solid currentColor}
+@media(max-width:600px){.card{padding:18px 10px}}

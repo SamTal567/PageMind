@@ -15,7 +15,7 @@ export async function generateVisualization({ bookId, selectedText, mode, paraHa
     selected_text: selectedText,
     mode,
     para_hash: paraHash,
-  })
+  }, {timeout:120000})
   return data
 }
 

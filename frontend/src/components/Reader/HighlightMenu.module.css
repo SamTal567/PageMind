@@ -80,3 +80,9 @@
 .actionLabel {
   line-height: 1;
 }
+
+.menu {width:max-content; max-width:94vw; flex-wrap:wrap; justify-content:center; max-height:min(155px,70dvh); overflow:auto}
+@media(max-width:650px) {
+  .actionBtn {min-height:36px;padding:6px 8px}
+}
+.arrow {display:none}

@@ -100,7 +100,10 @@ def _best_effort_unlink(path: Path) -> None:
 def _png_from_image_block(block: dict, page, rect: fitz.Rect) -> bytes:
     image_bytes = block.get("image")
     if image_bytes:
-        return fitz.Pixmap(image_bytes).tobytes("png")
+        pix = fitz.Pixmap(image_bytes)
+        if pix.colorspace and pix.colorspace.n == 4:
+            pix = fitz.Pixmap(fitz.csRGB, pix)
+        return pix.tobytes("png")
     return page.get_pixmap(clip=rect, alpha=False).tobytes("png")
 
 
@@ -148,6 +151,7 @@ def extract_page_media(page, page_number: int, output_dir: Path,
         except Exception:
             logger.warning("Image block discovery failed on page %s", page_number, exc_info=True)
             blocks = []
+        has_text = any(b.get("type") == 0 and b.get("lines") for b in blocks)
         for block in blocks:
             if len(table_candidates) + len(image_candidates) >= candidate_limit:
                 break
@@ -155,7 +159,9 @@ def extract_page_media(page, page_number: int, output_dir: Path,
                 if block.get("type") != 1 or "bbox" not in block:
                     continue
                 rect = fitz.Rect(block["bbox"])
-                if not _is_meaningful(rect, page_rect) or _is_edge_band_decoration(rect, page_rect):
+                # A full-bleed page without text may be a cover or illustrated insert.
+                plate = not has_text and rect.contains(page_rect) and rect.get_area() > 0
+                if not plate and (not _is_meaningful(rect, page_rect) or _is_edge_band_decoration(rect, page_rect)):
                     continue
                 if any(
                     bbox_overlap_ratio(rect, table_rect) >= TABLE_IMAGE_OVERLAP_RATIO
@@ -180,6 +186,33 @@ def extract_page_media(page, page_number: int, output_dir: Path,
                 image_candidates.append(("image", rect, png, pixmap.width, pixmap.height))
             except Exception:
                 logger.warning("Skipping malformed image candidate on page %s", page_number, exc_info=True)
+
+        # Charts and line drawings have no raster image block. Render only
+        # substantial clusters with multiple paths, avoiding tables and frames.
+        remaining = candidate_limit - len(table_candidates) - len(image_candidates)
+        if remaining > 0 and hasattr(page, "cluster_drawings"):
+            try:
+                drawings = page.get_drawings()
+                occupied = table_rects + [candidate[1] for candidate in image_candidates]
+                clusters = page.cluster_drawings(drawings=drawings) if 0 < len(drawings) <= 1500 else []
+                for rect in clusters:
+                    if not remaining:
+                        break
+                    if not _is_meaningful(rect, page_rect) or _is_edge_band_decoration(rect, page_rect):
+                        continue
+                    if rect.get_area() > page_rect.get_area() * .8 or rect.get_area()*4 > budget.max_item_pixels:
+                        continue
+                    if any(rect.intersects(existing) for existing in occupied):
+                        continue
+                    paths = [d for d in drawings if rect.contains(d["rect"])]
+                    if sum(len(d["items"]) for d in paths) < 4:
+                        continue
+                    crop = (rect + (-2, -2, 2, 2)) & page_rect
+                    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=crop, alpha=False)
+                    image_candidates.append(("image", crop, pix.tobytes("png"), pix.width, pix.height))
+                    remaining -= 1
+            except Exception:
+                logger.warning("Skipping vector figures on page %s", page_number, exc_info=True)
 
         candidates = sorted(
             table_candidates + image_candidates,

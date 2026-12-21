@@ -150,3 +150,9 @@
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* Reserve room inside the reading column when there is no outer margin. */
+@media (max-width: 800px) {
+  .paraContent { padding-inline-end: 18px }
+  .noteIcon { right:-10px }
+}

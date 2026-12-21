@@ -68,7 +68,15 @@ def get_provider() -> BaseAIProvider:
     """
     global _active_provider, _config
     if _active_provider is None:
-        if os.environ.get("OPENAI_API_KEY"):
+        if os.getenv("PAGEMIND_TEXT_PROVIDER") == "sarvam":
+            _config = {
+                "provider": "sarvam", "api_key": os.getenv("SARVAM_API_KEY", ""),
+                "base_url": "https://api.sarvam.ai/v2",
+                "text_model": os.getenv("SARVAM_TEXT_MODEL", "sarvam-105b-conversations"),
+                "image_model": "", "embedding_model": "",
+            }
+            _active_provider = _build_provider(_config)
+        elif os.environ.get("OPENAI_API_KEY"):
             _config = {
                 "provider": "openai",
                 "api_key": os.environ["OPENAI_API_KEY"],

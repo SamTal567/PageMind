@@ -21,6 +21,7 @@ import logging
 import re
 import unicodedata
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Dict, Any, Tuple
 
@@ -280,7 +281,37 @@ def _extract_layout_lines(page: fitz.Page, page_number: int) -> List[LayoutLine]
                 )
                 source_ordinal += 1
     lines.sort(key=lambda line: (line.y, line.x, line.source_ordinal))
-    return lines
+    return _attach_list_markers(lines)
+
+
+def _attach_list_markers(lines: List[LayoutLine]) -> List[LayoutLine]:
+    """PDF producers often place the marker in a separate text object."""
+    consumed = set()
+    joined = {}
+    for i, marker in enumerate(lines):
+        if i in consumed:
+            continue
+        if re.fullmatch(
+            r"[•◦▪‣●○■□◆❖➢►✓✔·\uf0b7*–-]|(?:\d{1,3}|[A-Za-z]|[ivxlcdm]+)[.)]|\(\w{1,3}\)", marker.text
+        ):
+            # Text and glyph can have slightly different baselines/fonts.
+            candidates = [
+                (j, other) for j in range(max(0,i-3), min(len(lines),i+4))
+                if j not in consumed and (other := lines[j]).x > marker.x
+                and abs(other.y-marker.y) <= max(other.size,marker.size)*0.55
+                and -1 <= other.x-marker.x-marker.width <= other.size*3
+            ]
+            if candidates:
+                j, content = min(candidates, key=lambda pair: pair[1].x)
+                consumed.add(j)
+                joined.pop(j, None)
+                joined[i] = replace(
+                    content, text=marker.text + " " + content.text, x=marker.x,
+                    width=content.x + content.width - marker.x, content_x=content.x,
+                )
+                continue
+        joined[i] = marker
+    return sorted(joined.values(), key=lambda line: (line.y, line.x, line.source_ordinal))
 
 
 def _extract_lines(page: fitz.Page) -> List[LineTuple]:
@@ -335,17 +366,20 @@ def _adapt_layout_lines(
             flags=candidate.flags if candidate is not None else 0,
             paragraph_break_before=paragraph_break_before,
             source_ordinal=(candidate.source_ordinal if candidate is not None else -1),
+            content_x=candidate.content_x if candidate else None,
         )
         adapted.append(adapted_line)
         adapted_by_repaired_index[repaired_index] = adapted_line
         prev_y = y
     return adapted, adapted_by_repaired_index, left_margin
+
+
 def _strip_headers_footers(lines: List[LineTuple], page_height: float,
                            page_line_fingerprints: Dict[str, int]) -> List[LineTuple]:
     """
     Filter out running headers and footers based on:
       1. Spatial layout: Lines in top 8% or bottom 8% of the page.
-      2. Repetition: Lines whose text repeats across 3 or more distinct pages.
+      2. Repetition: Marginal lines repeated across at least three pages.
     """
     top_threshold = page_height * 0.08
     bottom_threshold = page_height * 0.92
@@ -361,7 +395,8 @@ def _strip_headers_footers(lines: List[LineTuple], page_height: float,
 
         # Repeated-line fingerprint check
         fingerprint = stripped.lower()
-        if len(fingerprint) > 2 and page_line_fingerprints.get(fingerprint, 0) >= 3:
+        near_edge = y < page_height * 0.12 or y > page_height * 0.88
+        if near_edge and len(fingerprint) > 2 and page_line_fingerprints.get(fingerprint, 0) >= 3:
             if not _CHAPTER_RE.match(stripped):
                 continue
 
@@ -535,43 +570,6 @@ def _make_fragment(
     )
 
 
-def _fragment_legacy_text(
-    lines: List[LayoutLine], scene_break_ys: List[float]
-) -> str:
-    text = ""
-    previous: LayoutLine | None = None
-    for line in lines:
-        if previous is not None and any(
-            previous.y < scene_y < line.y for scene_y in scene_break_ys
-        ):
-            text += "\n* * *\n"
-        if line.paragraph_break_before:
-            text += "\n"
-        text += line.text + "\n"
-        previous = line
-    return text.strip()
-
-
-def _make_fragment(
-    page_number: int,
-    lines: List[LayoutLine],
-    *,
-    heading_levels: Dict[str, int],
-    scene_break_ys: List[float],
-    body_margin_x: float,
-) -> PageFragment | None:
-    if not lines:
-        return None
-    return PageFragment(
-        page=page_number,
-        lines=tuple(lines),
-        legacy_text=_fragment_legacy_text(lines, scene_break_ys),
-        heading_levels=heading_levels,
-        scene_break_ys=tuple(scene_break_ys),
-        body_margin_x=body_margin_x,
-    )
-
-
 def _recover_structured_bookmark_lines(
     raw_lines: List[LayoutLine],
     surviving_lines: List[LayoutLine],
@@ -683,13 +681,16 @@ def _fallback_paragraph_blocks(text: str, page: int) -> List[Dict[str, Any]]:
     return reindex_blocks(blocks)
 
 
-def _media_anchor_index(chapter: Dict[str, Any], source_page: int) -> int:
+def _media_anchor_index(chapter: Dict[str, Any], source_page: int, media_y: float) -> int:
     blocks = chapter.get("blocks")
     if blocks is not None:
         eligible = [
             block["index"]
             for block in blocks
-            if block.get("page") is not None and block["page"] <= source_page
+            if block.get("page") is not None and (
+                block["page"] < source_page or
+                (block["page"] == source_page and block.get("_top", -1) < media_y)
+            )
         ]
         return eligible[-1] if eligible else -1
     paragraphs = extract_paragraphs(chapter["text_content"])
@@ -708,6 +709,32 @@ def _media_anchor_index(chapter: Dict[str, Any], source_page: int) -> int:
 # 4. Primary Extraction API
 # ─────────────────────────────────────────────────────────────────────────────
 
+class PdfInputError(ValueError):
+    """An expected import failure that a reader can act on."""
+
+
+def _open_pdf(path):
+    try:
+        doc = fitz.open(path)
+    except fitz.EmptyFileError:
+        error = "This PDF is empty. Choose a file with readable text."
+    except fitz.FileDataError:
+        error = "Cannot read this PDF. Check the file or try a fresh copy."
+    else:
+        error = None
+    # Leave the PyMuPDF exception scope before cleanup. Its traceback can keep
+    # an open handle to the rejected upload on Windows.
+    if error:
+        raise PdfInputError(error)
+    if not doc.is_pdf:
+        doc.close()
+        raise PdfInputError("This file is not a PDF. Check its file extension.")
+    if doc.needs_pass:
+        doc.close()
+        raise PdfInputError("This PDF needs a password. Choose an unlocked copy.")
+    return doc
+
+
 def extract_chapters(
     pdf_path: str,
     media_output_dir: str | Path | None = None,
@@ -725,7 +752,11 @@ def extract_chapters(
     Returns:
         List of dicts: [{'number': 1, 'title': '...', 'start_page': 1, 'text_content': '...'}]
     """
-    doc = fitz.open(pdf_path)
+    with _open_pdf(pdf_path) as doc:
+        return _extract_document(doc, media_output_dir, structured_text)
+
+
+def _extract_document(doc, media_output_dir, structured_text):
     chapters: List[Dict[str, Any]] = []
     page_start_chapter_keys: Dict[int, int] = {}
     next_chapter_key = 0
@@ -857,6 +888,12 @@ def extract_chapters(
             if _TOC_NUMBERED_CHAPTER_RE.match(item[1].strip())
         ]
         filtered_hierarchy = len(toc_levels) > 1 and len(numbered_chapters) >= 2
+        if structured_text and not filtered_hierarchy and len(toc_levels) > 1:
+            # Named chapters can also have nested bookmarks.
+            roots = [item for item in valid_toc if item[0] == min(toc_levels)
+                     and not _TOC_SKIP_PATTERNS.match(item[1].strip())]
+            if len(roots) >= 2:
+                valid_toc = roots
         if filtered_hierarchy:
             chapter_level = max(
                 {item[0] for item in numbered_chapters},
@@ -966,7 +1003,7 @@ def extract_chapters(
             fragment = _make_fragment(
                 p,
                 owned_lines,
-                heading_levels=current_chap["_heading_levels"],
+                heading_levels=current_chap["_heading_levels_by_page"].get(p, {}),
                 scene_break_ys=cached.get("scene_break_ys", []),
                 body_margin_x=cached.get("left_margin", 0),
             )
@@ -1023,14 +1060,23 @@ def extract_chapters(
             prev_y = None
             for idx, (y, x, text, size, bw) in enumerate(lines):
                 line_bbox_width = bw
-                if not is_toc_page and _is_chapter_heading(
-                    text, size, body_size,
-                    page_width=page_width, line_x=x,
-                    line_bbox_width=line_bbox_width
+                # Once the chapter body has begun, a large line inside the page
+                # is a section heading unless it has an explicit chapter marker.
+                explicit = (_CHAPTER_RE.match(text) or _SPACED_CHAPTER_RE.match(text)
+                            or _BARE_NUMBER_RE.match(text) or _ROMAN_RE.match(text))
+                if structured_text and idx in structured_title_indices:
+                    continue
+                inside_body = structured_text and idx > 0 and not explicit and bool(owned_layout_lines)
+                adapted_line = layout_line_by_repaired_index.get(idx)
+                is_item = structured_text and adapted_line and _marker_parts(adapted_line)
+                if not (inside_body or is_toc_page or is_item) and _is_chapter_heading(
+                    text, size, body_size, page_width=page_width, line_x=x,
+                    line_bbox_width=line_bbox_width,
                 ):
                     stripped = text.strip()
                     is_subtitle = False
                     if (current is not None
+                            and (not structured_text or not current["text_content"].strip())
                             and page_num - last_heading_page <= 1
                             and len(stripped) < 40
                             and not _CHAPTER_RE.match(stripped)
@@ -1122,7 +1168,6 @@ def extract_chapters(
                     current["text_content"] += "\n"
                 current["text_content"] += text + "\n"
                 current["_page_end_offsets"][p] = len(current["text_content"])
-                adapted_line = layout_line_by_repaired_index.get(idx)
                 if idx not in structured_title_indices and adapted_line is not None:
                     owned_layout_lines.append(adapted_line)
                 prev_y = y
@@ -1143,7 +1188,7 @@ def extract_chapters(
         parts = re.split(r'\n\s*\*\s*\*\s*\*\s*\n|\n\s*---+\s*\n', text)
 
         new_chapters = []
-        if len(parts) > 2:
+        if len(parts) > 2 and not structured_text:
             total_pages = len(doc)
             total_len = max(len(text), 1)
             char_offset = 0
@@ -1170,6 +1215,14 @@ def extract_chapters(
                             "number": len(new_chapters) + 1,
                             "title": f"Section {len(new_chapters) + 1} (Pages {start_p}-{p_num+1})",
                             "start_page": start_p,
+                            "_structured_fragments": [
+                                fragment for n in range(start_p-1, p_num+1)
+                                if (fragment := _make_fragment(
+                                    n+1, page_cache[n]["layout_lines"], heading_levels={},
+                                    scene_break_ys=page_cache[n]["scene_break_ys"],
+                                    body_margin_x=page_cache[n]["left_margin"],
+                                )) is not None
+                            ] if structured_text else [],
                             "text_content": chunk_text.strip(),
                             "_page_end_offsets": {},
                             "_heading_positions": {},
@@ -1229,6 +1282,7 @@ def extract_chapters(
                 fragments,
                 body_size=body_size,
                 chapter_title=chapter["title"],
+                media_by_page=page_media,
             )
             if not blocks and chapter["text_content"]:
                 blocks = _fallback_paragraph_blocks(
@@ -1305,15 +1359,16 @@ def extract_chapters(
 
                 anchored_item = dict(item)
                 anchored_item["after_para_index"] = _media_anchor_index(
-                    target, page_number
+                    target, page_number, media_y
                 )
                 target["media"].append(anchored_item)
 
     for chapter in chapters:
+        for block in chapter.get("blocks", []):
+            block.pop("_top", None)
         for key in [key for key in chapter if key.startswith("_")]:
             del chapter[key]
 
-    doc.close()
     return chapters
 
 
@@ -1321,11 +1376,10 @@ def detect_title_author(pdf_path: str) -> Dict[str, str | None]:
     """
     Extract book title and author from embedded PDF metadata or filesystem filename fallback.
     """
-    doc = fitz.open(pdf_path)
-    meta = doc.metadata or {}
+    with _open_pdf(pdf_path) as doc:
+        meta = doc.metadata or {}
     title = meta.get("title") or Path(pdf_path).stem.replace("_", " ").title()
     author = meta.get("author") or None
-    doc.close()
     
     if title:
         title = _sanitize_text(title)

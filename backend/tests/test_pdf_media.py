@@ -552,3 +552,25 @@ def test_repeated_substantial_image_is_preserved_across_pages(tmp_path):
     make_two_page_repeated_large_image_pdf(pdf_path)
     chapters = extract_chapters(str(pdf_path), media_output_dir=tmp_path / "media")
     assert sum(len(chapter.get("media", [])) for chapter in chapters) == 2
+
+
+def test_vector_diagram_is_preserved_without_raster_or_table(tmp_path):
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_circle((180, 275), 60, color=(0, 0.2, 0.5))
+        page.draw_line((120, 275), (240, 275))
+        page.draw_line((180, 215), (180, 335))
+        items = extract_page_media(page, 1, tmp_path)
+        assert [i["media_type"] for i in items] == ["image"]
+        assert Path(items[0]["temporary_file_path"]).is_file()
+
+
+def test_full_page_art_is_preserved_only_without_body_text(tmp_path):
+    with fitz.open() as doc:
+        page = doc.new_page(width=300, height=450)
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 300, 450), False)
+        pix.clear_with(175)
+        page.insert_image(page.rect, pixmap=pix)
+        assert len(extract_page_media(page, 1, tmp_path)) == 1
+        page.insert_text((45, 90), "Text on a decorative background.")
+        assert not extract_page_media(page, 2, tmp_path)

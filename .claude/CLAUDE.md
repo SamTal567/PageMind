@@ -1,8 +1,10 @@
+@../AGENTS.md
+
 # PageMind — Claude Code context
 
 ## What this project is
-AI-powered novel and motivational book reader. NOT for technical or finance books.
-Full PRD is at ./PageMind_PRD.docx — always refer to it for feature specs.
+Follow the shared root AGENTS.md and run `python scripts/agent.py context` from the root.
+Use the PRD for historical intent and the live code map for current behavior.
 
 ## Design skills — READ BEFORE ANY FRONTEND WORK
 Before writing any frontend component, UI, layout, or styling, read these files:
@@ -31,7 +33,7 @@ Before writing any frontend component, UI, layout, or styling, read these files:
 ## Tech stack
 - Frontend: React 18 + Vite + Zustand + react-pdf + axios
 - Backend: FastAPI + PyMuPDF + aiosqlite + python-multipart
-- AI: google-generativeai SDK (gemini-2.0-flash + imagen-3.0-generate-002)
+- AI: See the Providers section in docs/agent-map.md before changing any integration.
 - Styling: CSS variables + CSS Modules (no Tailwind)
 - Desktop (later): Tauri
 - Mobile: PWA
@@ -44,7 +46,7 @@ Before writing any frontend component, UI, layout, or styling, read these files:
 - CSS variables: --pm-{category}-{property} (e.g. --pm-color-bg, --pm-font-body)
 
 ## API base
-Frontend calls http://localhost:8000 via axios instance in src/api/client.js
+Frontend calls VITE_API_BASE_URL or http://localhost:8000 via frontend/src/api/client.js
 
 ## Never do these
 - Never use Lorem Ipsum — use first paragraph of Pride and Prejudice as placeholder text
@@ -55,7 +57,4 @@ Frontend calls http://localhost:8000 via axios instance in src/api/client.js
 - Never use emoji as icons (buttons, toggles, nav) — always inline SVG
 
 ## Run commands
-```
-cd backend && uvicorn main:app --reload    # port 8000
-cd frontend && npm run dev                 # port 5173
-```
+Use the Setup section in docs/agent-map.md for the isolated API, frontend and checks.

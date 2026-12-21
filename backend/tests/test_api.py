@@ -164,21 +164,32 @@ def test_list_books_endpoint(client):
 def test_get_single_book_endpoint(client):
     """Verify fetching single book returns 200 or 404 cleanly."""
     response = client.get("/books/1")
-    assert response.status_code in (200, 404)
+    assert response.status_code == 200
 
 
-def test_slang_scan_endpoint(client):
-    """Verify slang scan endpoint accepts valid payload and returns 200 or 404."""
+@pytest.fixture(autouse=True)
+def disable_paid_indexing(monkeypatch):
+    monkeypatch.setenv("PAGEMIND_AUTO_INDEX", "0")
+
+
+@pytest.fixture
+def fake_provider(monkeypatch):
+    provider = Mock(chat=AsyncMock(return_value="No evidence"),
+                    generate_json=AsyncMock(return_value={"phrases": [], "questions": []}))
+    monkeypatch.setattr(main, "get_provider", lambda: provider)
+    return provider
+
+
+def test_slang_scan_endpoint(client, fake_provider):
     response = client.post("/slang/scan", json={"book_id": 1, "chapter_id": 1})
-    assert response.status_code in (200, 404)
+    assert response.status_code == 200
     if response.status_code == 200:
         assert "phrases" in response.json()
 
 
-def test_quiz_generate_endpoint(client):
-    """Verify quiz generation endpoint returns questions array."""
+def test_quiz_generate_endpoint(client, fake_provider):
     response = client.post("/quiz/generate", json={"book_id": 1, "chapter_id": 1})
-    assert response.status_code in (200, 404)
+    assert response.status_code == 200
     if response.status_code == 200:
         assert "questions" in response.json()
 
@@ -199,8 +210,7 @@ def test_quiz_submit_endpoint(client):
     assert data["score"] == 10
 
 
-def test_chat_endpoint(client):
-    """Verify chat endpoint with dynamic session and chapter_num."""
+def test_chat_endpoint(client, fake_provider):
     payload = {
         "book_id": 1,
         "session_id": "unit_test_session_999",
@@ -208,7 +218,7 @@ def test_chat_endpoint(client):
         "chapter_num": 1
     }
     response = client.post("/chat", json=payload)
-    assert response.status_code in (200, 404)
+    assert response.status_code == 200
     if response.status_code == 200:
         assert "content" in response.json()
 
@@ -651,7 +661,7 @@ def test_upload_finalizes_extracted_media(client, monkeypatch, media_storage):
     assert response.status_code == 200
     book_id = response.json()["id"]
     extract_mock.assert_called_once_with(ANY, media_output_dir=ANY, structured_text=True)
-    index_spy.assert_awaited_once_with(book_id)
+    index_spy.assert_not_awaited()
 
     async def media_rows():
         db = await database.get_db()
@@ -894,7 +904,7 @@ def test_upload_metadata_failure_removes_inserted_media_rows(monkeypatch, media_
 
 def test_reparse_replaces_media_records_and_files(client, seeded_media_book, monkeypatch):
     """Reparse must replace stale chapter-media rows and their old on-disk files together."""
-    def fake_reparse_chapters_with_one_media(_pdf_path, media_output_dir):
+    def fake_reparse_chapters_with_one_media(_pdf_path, media_output_dir, *, structured_text):
         staged_file = write_png(Path(media_output_dir) / "reparsed-table.png")
         return [{
             "number": 1,
@@ -911,7 +921,7 @@ def test_reparse_replaces_media_records_and_files(client, seeded_media_book, mon
     response = client.post(f"/admin/reparse/{seeded_media_book}")
 
     assert response.status_code == 200
-    extract_mock.assert_called_once_with("media-api.pdf", media_output_dir=ANY)
+    extract_mock.assert_called_once_with("media-api.pdf", media_output_dir=ANY, structured_text=True)
 
     async def media_rows():
         db = await database.get_db()
@@ -956,7 +966,7 @@ def test_reparse_relinks_highlight_and_annotation_to_replacement_chapter(
     assert highlight.status_code == 200
     assert annotation.status_code == 200
 
-    def unchanged_reparse(_pdf_path, media_output_dir):
+    def unchanged_reparse(_pdf_path, media_output_dir, *, structured_text):
         staged_file = write_png(Path(media_output_dir) / "replacement.png")
         return [{
             "number": 1,
@@ -984,7 +994,7 @@ def test_reparse_relinks_highlight_and_annotation_to_replacement_chapter(
 
 def test_reparse_finalization_failure_preserves_current_content(seeded_media_book, monkeypatch):
     """A failed staged-media finalization must leave the existing chapter and media visible."""
-    def fake_reparse_chapters(_pdf_path, media_output_dir):
+    def fake_reparse_chapters(_pdf_path, media_output_dir, *, structured_text):
         staged_file = write_png(Path(media_output_dir) / "replacement-media.png")
         return [{
             "number": 1,
@@ -1016,7 +1026,7 @@ def test_reparse_finalization_failure_preserves_current_content(seeded_media_boo
 
 def test_reparse_metadata_failure_preserves_current_content_and_media(seeded_media_book, monkeypatch):
     """A later metadata insert failure must roll back both new rows and the media swap."""
-    def fake_reparse_chapters(_pdf_path, media_output_dir):
+    def fake_reparse_chapters(_pdf_path, media_output_dir, *, structured_text):
         first = write_png(Path(media_output_dir) / "replacement-one.png")
         second = write_png(Path(media_output_dir) / "replacement-two.png")
         return [
@@ -1255,3 +1265,286 @@ def test_remove_book_media_cannot_escape_media_root(tmp_path):
     with pytest.raises((TypeError, ValueError)):
         remove_book_media(tmp_path / "media", "../outside")
     assert outside.is_dir()
+
+
+def test_reader_tools(client, fake_provider, monkeypatch):
+    assert client.get("/notebook").status_code == 200
+    assert "quiz_attempts" in client.get("/books").json()[0]
+    assert client.get("/books/999999/original").status_code == 404
+    assert client.post("/coach", json={"text": "ice", "language": "Hinglish"}).json() == {"answer": "No evidence"}
+    assert "Hinglish" in fake_provider.chat.await_args.kwargs["system"]
+    assert client.post("/speech", json={"text": "a"*1201}).status_code == 422
+    monkeypatch.delenv("FISH_API_KEY", raising=False)
+    assert client.post("/speech", json={"text": "ice"}).status_code == 503
+    monkeypatch.setenv("FISH_API_KEY", "fixture")
+    post = AsyncMock(return_value=Mock(content=b"mp3"))
+    monkeypatch.setattr(main.httpx.AsyncClient, "post", post)
+    result = client.post("/speech", json={"text": "ice"})
+    assert result.content == b"mp3"
+    assert post.await_args.kwargs["json"]["text"] == "ice"
+
+
+def test_read_boundary(client, fake_provider):
+    with sqlite3.connect(database.DB_PATH) as db:
+        book = db.execute("INSERT INTO books(title,file_path) VALUES ('Test','test.pdf')").lastrowid
+        for chapter in [1, 2, 3]:
+            cid = db.execute("INSERT INTO chapters(book_id,number) VALUES (?,?)", (book,chapter)).lastrowid
+            for i in [0, 1]:
+                key = f"passage{chapter}{i}"
+                db.execute("INSERT INTO paragraphs(book_id,chapter_id,para_index,para_hash,text,source_page) VALUES (?,?,?,?,?,?)",
+                           (book, cid, i, key, key, chapter))
+    payload = {"book_id": book, "chapter_num": 2, "message": "recap", "session_id": "bounded",
+               "context": {"visible_hash": "passage20"}}
+    result = client.post("/chat", json=payload).json()
+    assert {s["text"] for s in result["sources"]} == {"passage10", "passage11", "passage20"}
+    assert "passage21" not in fake_provider.chat.await_args.kwargs["system"]
+    assert client.get(f"/books/{book}/chat/bounded").json()[-1]["sources"] == result["sources"]
+    payload["context"] = {}
+    assert all(s["chapter"] == 1 for s in client.post("/chat", json=payload).json()["sources"])
+    assert len(fake_provider.chat.await_args.args[0]) == 1
+    payload["context"] = {"pdf_page": 2}
+    assert {s["page"] for s in client.post("/chat", json=payload).json()["sources"]} == {1}
+
+
+def test_lab_and_search(client, fake_provider):
+    assert client.post("/lab", json={"task":"Role-play","material":"Interview"}).json()["answer"] == "No evidence"
+    assert client.post("/lab", json={"task":"Wrong","material":"Test"}).status_code == 422
+    assert client.get("/books/1/find", params={"q":"A"}).status_code == 422
+    assert client.get("/books/1/find", params={"q":"chapter"}).status_code == 200
+
+
+def test_sarvam_is_explicit(monkeypatch):
+    from ai_provider import registry
+    monkeypatch.setattr(registry, "_active_provider", None)
+    monkeypatch.setattr(registry, "_config", {})
+    monkeypatch.setenv("PAGEMIND_TEXT_PROVIDER", "sarvam")
+    monkeypatch.setenv("SARVAM_API_KEY", "fixture")
+    monkeypatch.delenv("SARVAM_TEXT_MODEL", raising=False)
+    info = registry.get_provider_info()
+    assert info["base_url"] == "https://api.sarvam.ai/v2"
+    assert info["text_model"] == "sarvam-105b-conversations"
+
+
+def test_fal_is_opt_in(monkeypatch, tmp_path):
+    from services import image_service as images
+    monkeypatch.setenv("PAGEMIND_IMAGE_PROVIDER", "off")
+    monkeypatch.setenv("FAL_KEY", "fixture")
+    monkeypatch.setattr(images, "STORAGE_IMAGES_DIR", str(tmp_path))
+    post = AsyncMock(return_value=Mock(json=lambda: {"images":[{"url":"https://example.invalid/img"}]}))
+    monkeypatch.setattr(images.httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(images.httpx.AsyncClient, "get", AsyncMock(return_value=Mock(content=bytes.fromhex("ffd8"))))
+    with pytest.raises(ValueError):
+        asyncio.run(images.generate_scene_image("garden"))
+    post.assert_not_awaited()
+    monkeypatch.setenv("PAGEMIND_IMAGE_PROVIDER", "fal")
+    result = asyncio.run(images.generate_scene_image("garden"))
+    assert (tmp_path / Path(result).name).exists()
+    post.assert_awaited_once()
+
+
+def test_layout_survives_upload_copy_and_reparse(client, media_storage, monkeypatch):
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((65, 95), "Chapter 1", fontsize=21)
+        page.insert_text((65, 132), "Use the following advice when you meet someone.", fontsize=11)
+        page.insert_text((65, 175), "Set the tone", fontsize=13, fontname="hebo")
+        page.insert_text((65, 205), "These points will help you get started.", fontsize=11)
+        for y, text in [(231, "Ask one question"), (259, "Listen closely")]:
+            page.insert_text((76, y), chr(183), fontsize=11)
+            page.insert_text((101, y), text, fontsize=11)
+        page.insert_text((65, 309), "Another approach", fontname="hebo", fontsize=17)
+        page.insert_text((65, 342), "The figure below shows our process.", fontsize=11)
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 180, 100), False)
+        pix.clear_with(110)
+        page.insert_image(fitz.Rect(66, 366, 246, 466), pixmap=pix)
+        page.insert_text((65, 497), "Figure 1. Practice and reflection.", fontsize=11)
+        payload = doc.tobytes()
+    original = client.post("/books/upload", files={"file":("Guide.pdf", payload, "application/pdf")}).json()["id"]
+    index = AsyncMock()
+    monkeypatch.setenv("PAGEMIND_AUTO_INDEX", "1")
+    monkeypatch.setattr(main.rag, "auto_index_book_background", index)
+    duplicate = client.post(f"/books/{original}/reader-copy").json()["id"]
+    assert duplicate != original
+    index.assert_not_awaited()
+    page_note = {"book_id":duplicate, "chapter_id":1, "para_hash":"pdf-1-abc", "note_text":"Saved", "emojis":[]}
+    assert client.post(f"/books/{duplicate}/annotations",json=page_note).status_code == 200
+    for book in [original, duplicate]:
+        response = client.get(f"/books/{book}/chapters/1/text").json()
+        blocks = response["content_blocks"]
+        assert [b["type"] for b in blocks] == [
+            "paragraph", "heading", "paragraph", "list", "heading", "paragraph", "image", "paragraph"
+        ]
+        assert [item["text"] for item in blocks[3]["items"]] == ["Ask one question", "Listen closely"]
+        assert blocks[-1]["text"].startswith("Figure 1")
+        if book == original:
+            assert client.post(f"/admin/reparse/{duplicate}").status_code == 200
+    assert client.get(f"/books/{duplicate}/annotations").json()[0]["chapter_num"] == 1
+    assert client.get(f"/books/{original}/annotations").json() == []
+
+
+def sample_epub(version=3, chapter=None, encrypted_uri=None):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    output = BytesIO()
+    with ZipFile(output, "w") as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+        if encrypted_uri:
+            archive.writestr("META-INF/encryption.xml",
+                             f'<encryption><CipherReference URI="{encrypted_uri}"/></encryption>')
+        archive.writestr("META-INF/container.xml", """
+            <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+              <rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles>
+            </container>""")
+        nav = ('<item id="toc" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>'
+               if version == 3 else '<item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/>')
+        archive.writestr("OPS/book.opf", f"""
+            <package xmlns="http://www.idpf.org/2007/opf" version="{version}.0">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:title>Conversations &amp; Café</dc:title><dc:creator>Sam</dc:creator>
+              </metadata>
+              <manifest>{nav}
+                <item id="last" href="end.xhtml" media-type="application/xhtml+xml"/>
+                <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+                <item id="first" href="text/one.xhtml" media-type="application/xhtml+xml"/>
+                <item id="img" href="test%20image.png" media-type="image/png"/>
+              </manifest>
+              <spine toc="toc"><itemref idref="cover"/><itemref idref="first"/><itemref idref="last"/></spine>
+            </package>""")
+        if version == 3:
+            archive.writestr("OPS/nav.xhtml", '<html><body><nav><a href="end.xhtml#end">Recap</a></nav></body></html>')
+        else:
+            archive.writestr("OPS/toc.ncx", """
+                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint>
+                  <navLabel><text>Recap</text></navLabel><content src="end.xhtml"/>
+                </navPoint></navMap></ncx>""")
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 180, 100), False)
+        pix.clear_with(155)
+        archive.writestr("OPS/test image.png", pix.tobytes("png"))
+        archive.writestr("OPS/cover.xhtml", '<html><body><img src="test%20image.png" alt="Cover"/></body></html>')
+        archive.writestr("OPS/text/one.xhtml", chapter or """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body>
+              <h1>Introductions</h1><p>Make a <em>good</em>&nbsp;impression.</p>
+              <h2>Start here</h2><ul><li>Listen closely</li><li><p>Ask questions</p></li></ul>
+              <img src="../test%20image.png" alt="Practice"/>
+              <blockquote><p>Take turns.</p></blockquote><ol start="3"><li>Repeat</li></ol>
+              <script>ignored()</script><img src="https://example.invalid/pixel.png"/>
+            </body></html>""")
+        archive.writestr("OPS/end.xhtml", '<html><body><p id="end">Try this tomorrow.</p></body></html>')
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_epub_reader(client, media_storage, version):
+    data = sample_epub(version, encrypted_uri='OPS/fonts/font.otf')
+    upload = client.post("/books/upload", files={"file": ("Guide.EPUB", data, "application/epub+zip")})
+    assert upload.status_code == 200, upload.text
+    book = upload.json()
+    assert book["format"] == "epub" and book["chapters_count"] == 2
+    assert (book["title"], book["author"]) == ("Conversations & Café", "Sam")
+    url = f"/books/{book['id']}"
+    assert client.get(url).json()["format"] == "epub"
+    assert next(b for b in client.get("/books").json() if b["id"] == book["id"])["format"] == "epub"
+    original = client.get(url + "/original")
+    assert original.headers["content-type"] == "application/epub+zip" and original.content == data
+    chapters = client.get(url + "/chapters").json()
+    assert [c["title"] for c in chapters] == ["Introductions", "Recap"]
+    assert client.get(url + "/find?q=tomorrow").json()[0]["page"] is None
+    copy = client.post(url + "/reader-copy").json()
+    assert copy["format"] == "epub"
+    assert client.post(f"/admin/reparse/{copy['id']}").status_code == 200
+    for item in (book, copy):
+        response = client.get(f"/books/{item['id']}/chapters/1/text").json()
+        blocks = response["content_blocks"]
+        assert [b["type"] for b in blocks] == ["image", "paragraph", "heading", "list", "image", "quote", "list"]
+        assert blocks[1]["text"] == "Make a good impression."
+        assert blocks[2]["level"] == 2
+        assert [i["text"] for i in blocks[3]["items"]] == ["Listen closely", "Ask questions"]
+        assert blocks[4]["caption"] == "Practice"
+        assert blocks[6]["items"][0]["marker"] == "3."
+        assert len(list((media_storage / "pdf-media" / str(item["id"])).glob("*.png"))) == 2
+
+
+def test_invalid_epub_cleanup(client, media_storage):
+    for data in (
+        b"broken",
+        sample_epub(chapter="<html>"),
+        sample_epub(chapter='<!DOCTYPE html [<!ENTITY bad "bad">]><html/>'),
+        sample_epub(encrypted_uri="OPS/text/one.xhtml"),
+    ):
+        response = client.post("/books/upload", files={"file": ("bad.epub", data, "application/epub+zip")})
+        assert response.status_code == 400 and "EPUB" in response.json()["detail"]
+        assert not list((media_storage / "books").iterdir())
+
+
+def test_unreadable_pdf_explains_error_without_saving_book(media_storage):
+    with fitz.open() as doc:
+        doc.new_page().insert_text((60, 80), "Private passage")
+        locked = doc.tobytes(encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="pass")
+    with fitz.open() as doc:
+        doc.new_page()
+        blank = doc.tobytes()
+    before = asyncio.run(persisted_text_counts())
+    with TestClient(app) as api:
+        for data, message in [(b"", "empty"), (b"broken", "PDF"), (locked, "password"),
+                              (sample_epub(), "PDF"), (blank, "text")]:
+            response = api.post("/books/upload", files={"file": ("bad.PDF", data, "application/pdf")})
+            assert response.status_code == 400, response.text
+            assert message in response.json()["detail"]
+    assert not list((media_storage / "books").iterdir())
+    assert before == asyncio.run(persisted_text_counts())
+
+
+def test_find_unicode_repeats_and_chapter_scope(client, media_storage):
+    data = sample_epub(chapter="""<html><body><h1>Start</h1>
+        <p>Meet at the Café.</p><p>Meet at the Café.</p><p>100% sure tomorrow.</p>
+        </body></html>""")
+    book = client.post("/books/upload", files={"file": ("demo.epub", data)}).json()
+    url = f"/books/{book['id']}/find"
+    results = client.get(url, params={"q": "  CAFÉ  "}).json()
+    assert [r["para_index"] for r in results] == [0, 1]
+    assert results[0]["para_hash"] == results[1]["para_hash"]
+    assert len(client.get(url, params={"q": "tomorrow"}).json()) == 2
+    scoped = client.get(url, params={"q": "tomorrow", "chapter": 2}).json()
+    assert [r["chapter"] for r in scoped] == [2]
+    assert client.get(url, params={"q": "   "}).status_code == 422
+    assert client.get(url, params={"q": "%%"}).json() == []
+    assert client.get(url, params={"q": "tomorrow", "chapter": 0}).status_code == 422
+
+
+def test_edit_details_rejects_blank_title_and_clears_author(client, media_storage):
+    book = client.post("/books/upload", files={"file": ("title.epub", sample_epub())}).json()
+    url = f"/books/{book['id']}"
+    assert client.patch(url, json={"title": "   ", "author": "Other"}).status_code == 422
+    assert client.get(url).json()["author"] == "Sam"
+    assert client.patch(url, json={"author": ""}).status_code == 200
+    assert client.patch(url, json={"title": "  A short book "}).status_code == 200
+    saved = client.get(url).json()
+    assert saved["title"] == "A short book" and not saved["author"]
+
+
+def test_repeated_paragraph_does_not_duplicate_journal_entry(client, media_storage):
+    data = sample_epub(chapter="<html><body><p>Same text</p><p>Same text</p></body></html>")
+    book = client.post("/books/upload", files={"file": ("journal.epub", data)}).json()
+    url = f"/books/{book['id']}"
+    anchor = client.get(url + "/find?q=Same").json()[0]
+    payload = {"book_id": book["id"], "chapter_id": 1, "para_hash": anchor["para_hash"],
+               "note_text": "Remember", "emojis": []}
+    assert client.post(url + "/annotations", json=payload).status_code == 200
+    notes = client.get(url + "/annotations").json()
+    assert len(notes) == 1 and notes[0]["paragraph_index"] == 0
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-4o-mini"])
+def test_chat_sampling_options(model):
+    from ai_provider.openai_provider import OpenAICompatibleProvider
+
+    provider = OpenAICompatibleProvider(text_model=model)
+    provider._post = AsyncMock(return_value={"choices": [{"message": {"content": "ok"}}]})
+    assert asyncio.run(provider.generate_text("Hello", system="Coach")) == "ok"
+    payload = provider._post.await_args.args[1]
+    assert [m["role"] for m in payload["messages"]] == ["system", "user"]
+    if model == "gpt-6-luna":
+        assert "temperature" not in payload
+    else:
+        assert payload["temperature"] == 0.7

@@ -1,16 +1,17 @@
 import client from './client'
 
 /**
- * Upload a PDF file and trigger chapter detection.
+ * Upload a PDF or EPUB file and trigger chapter detection.
  * @param {File} file
  * @param {function} onProgress - upload progress callback (0–100)
- * @returns {Promise<{id, title, author, cover_url, chapters_count}>}
+ * @returns {Promise<{id, title, author, cover_url, chapters_count, format}>}
  */
 export async function uploadBook(file, onProgress) {
   const formData = new FormData()
   formData.append('file', file)
 
   const { data } = await client.post('/books/upload', formData, {
+    timeout: 0, // Local layout extraction can outlast the normal 30s request timeout.
     headers: { 'Content-Type': 'multipart/form-data' },
     onUploadProgress: (e) => {
       if (onProgress && e.total) {

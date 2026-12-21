@@ -13,6 +13,24 @@ export function useReader(bookId) {
   const setScrollPosition = useReaderStore((s) => s.setScrollPosition)
   const updateBookProgress = useBookStore((s) => s.updateBookProgress)
 
+  // Count focused time on this device. Pause after two minutes without interaction.
+  useEffect(() => {
+    if (!bookId) return
+    const key = 'pm_seconds_' + bookId
+    let lastAction = Date.now()
+    const resume = () => { lastAction = Date.now() }
+    const events = ['pointerdown','keydown','scroll','focus']
+    events.forEach(name => window.addEventListener(name, resume, true))
+    const timer = setInterval(() => {
+      if (document.hidden || !document.hasFocus() || Date.now() - lastAction > 120000) return
+      localStorage.setItem(key, String(Number(localStorage.getItem(key) || 0) + 10))
+    }, 10000)
+    return () => {
+      clearInterval(timer)
+      events.forEach(name => window.removeEventListener(name, resume, true))
+    }
+  }, [bookId])
+
   const handleScroll = useCallback(() => {
     if (!containerRef.current) return
     const pos = containerRef.current.scrollTop

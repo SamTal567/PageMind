@@ -1,3 +1,8 @@
+import { lazy, Suspense } from 'react'
+import Find from './Find'
+import Lab from '../Lab'
+import './workspace.css'
+const Original = lazy(() => import('./Original'))
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useBookStore, useReaderStore, useUiStore, useRsvpStore } from '../../store'
@@ -25,11 +30,16 @@ import Gallery from '../Gallery'
 import ReaderHeader from './ReaderHeader'
 import ReaderContent from './ReaderContent'
 import ReaderFooter from './ReaderFooter'
-import { readSavedChapter, saveCurrentChapter } from '../../utils/readerContent'
+import { pdfPosition, readSavedChapter, saveCurrentChapter } from '../../utils/readerContent'
 import styles from './Reader.module.css'
 
 export default function Reader() {
   const { bookId } = useParams()
+  return <BookReader key={bookId} bookId={bookId} />
+}
+
+function BookReader({ bookId }) {
+  const navigate = useNavigate()
   const { currentBook, setCurrentBook, isLoading, error } = useBookStore()
   const { isSidebarOpen, toggleSidebar, currentChapter, readingMode, setCurrentChapter, setReadingMode } = useReaderStore()
   const { isChatOpen, isWordDeckOpen, toggleWordDeck, activeModal, modalPayload, openModal, closeModal } = useUiStore()
@@ -42,7 +52,7 @@ export default function Reader() {
   const { annotationMap, refresh: refreshAnnotations } = useAnnotations(bookId)
 
   // React Query for chapter data
-  const { data: chapterData, isLoading: chapterLoading } = useChapterData(bookId, currentChapter, readingMode)
+  const { data: chapterData, isLoading: chapterLoading, isError: chapterFailed, refetch: retryChapter } = useChapterData(bookId, currentChapter, readingMode)
   const chapterText = chapterData?.raw_text || null
   const chapterParagraphs = chapterData?.paragraphs || []
   const chapterBlocks = chapterData?.content_blocks || []
@@ -62,51 +72,51 @@ export default function Reader() {
   
   const addToast = useUiStore((s) => s.addToast)
 
-  // Auto-hide chrome (top bar + toolbar)
-  const [chromeVisible, setChromeVisible] = useState(true)
-  const chromeTimer = useRef(null)
   const lastScrollY = useRef(0)
   const [toolbarHidden, setToolbarHidden] = useState(false)
   const restoringChapterRef = useRef(null)
 
-  const resetChromeTimer = useCallback(() => {
-    setChromeVisible(true)
-    clearTimeout(chromeTimer.current)
-    chromeTimer.current = setTimeout(() => {
-      if (!settingsOpen) setChromeVisible(false)
-    }, 3000)
-  }, [settingsOpen])
-
-  // Clean up legacy PDF reading mode from localStorage
+  const [chapters,setChapters] = useState([])
+  const [page,setPage] = useState(() => pdfPosition(localStorage, bookId)?.page ?? null)
+  const [pageCount,setPageCount] = useState(0)
   useEffect(() => {
-    if (readingMode === 'pdf') {
-      setReadingMode('scroll')
-    }
-  }, [readingMode, setReadingMode])
-
-  useEffect(() => {
-    resetChromeTimer()
-    const handler = () => resetChromeTimer()
-    document.addEventListener('mousemove', handler)
-    document.addEventListener('touchstart', handler)
-    return () => {
-      clearTimeout(chromeTimer.current)
-      document.removeEventListener('mousemove', handler)
-      document.removeEventListener('touchstart', handler)
-    }
-  }, [resetChromeTimer])
-
-  useEffect(() => {
-    if (settingsOpen) {
-      setChromeVisible(true)
-      clearTimeout(chromeTimer.current)
-    }
-  }, [settingsOpen])
-
+    const key = 'pm_pdf_resume_' + bookId
+    if (!page) localStorage.removeItem(key)
+    else if (pageCount && page <= pageCount) localStorage.setItem(key, JSON.stringify({page, total:pageCount}))
+  }, [page, pageCount, bookId])
+  const [find,setFind] = useState(false)
+  const [jump,setJump] = useState(0)
+  const isEpub = currentBook?.format === 'epub'
+  const pdf = !isEpub && page !== null
+  function goPage(n) {
+    if (isEpub) return
+    if (!Number.isInteger(n) || n<1) return
+    const match = chapters.filter(c=>c.start_page<=n).at(-1)
+    if (match) setCurrentChapter(match.number)
+    setPage(n)
+    localStorage.setItem('pm_pdf_'+bookId,String(n))
+    setFind(false)
+  }
+  function showPdf() {
+    const saved = Number(localStorage.getItem('pm_pdf_'+bookId))
+    const current = chapters.find(c=>c.number===currentChapter)
+    const same = chapters.filter(c=>c.start_page<=saved).at(-1)?.number===currentChapter
+    goPage(saved && same ? saved : current?.start_page || 1)
+  }
+  function goResult(hit,original) {
+    if (original) return goPage(hit.page)
+    sessionStorage.setItem('pm_scroll_'+bookId+'_'+hit.chapter,JSON.stringify({version:2,paraHash:hit.para_hash,paraIndex:hit.para_index}))
+    setCurrentChapter(hit.chapter)
+    setJump(n=>n+1)
+    setPage(null)
+    setFind(false)
+  }
   // Toolbar auto-hide on scroll down
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
+    lastScrollY.current = el.scrollTop
+    setToolbarHidden(false)
     const onScroll = () => {
       const y = el.scrollTop
       if (y > lastScrollY.current + 50) {
@@ -118,13 +128,13 @@ export default function Reader() {
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
-  }, [containerRef])
+  }, [containerRef, pdf, jump, chapterLoading, currentChapter])
 
   useEffect(() => {
     if (selection?.text) {
       openModal('highlight-menu', selection)
     }
-  }, [selection?.text])
+  }, [selection])
 
   // Load book & total chapters
   useEffect(() => {
@@ -141,6 +151,7 @@ export default function Reader() {
     listChapters(bookId)
       .then((chs) => {
         if (!active) return
+        setChapters(chs)
         setTotalChapters(chs.length)
         const boundedChapter = readSavedChapter(window.localStorage, bookId, chs.length)
         if (boundedChapter !== restoredChapter) {
@@ -161,6 +172,7 @@ export default function Reader() {
       if (currentChapter !== restoring.chapter) return
       restoringChapterRef.current = null
     }
+    localStorage.setItem("pm_last_" + bookId, String(Date.now()))
     saveCurrentChapter(window.localStorage, bookId, currentChapter)
   }, [bookId, currentChapter])
 
@@ -218,15 +230,20 @@ export default function Reader() {
     return (
       <div className={styles.error} role="alert">
         <p>Could not open book: {error}</p>
+        <button onClick={() => navigate("/")}>Return to library</button>
       </div>
     )
   }
 
-  if (!currentBook) return null
+  if (currentBook?.id !== Number(bookId)) return null
 
   return (
     <div className={`${styles.layout} ${isChatOpen ? styles.chatOpen : ''}`}>
-      <ChapterSidebar
+      <ChapterSidebar goPage={goPage} goChapter={number => {
+        setCurrentChapter(number)
+        setPage(null)
+        setFind(false)
+      }}
         bookId={bookId}
         bookTitle={currentBook.title}
         coverUrl={currentBook.cover_url}
@@ -236,8 +253,8 @@ export default function Reader() {
       />
 
       <div className={styles.readerArea}>
-        <ReaderHeader 
-          chromeVisible={chromeVisible}
+        <ReaderHeader
+          chromeVisible={true}
           bookTitle={currentBook?.title}
           chapterTitle={chapterTitle}
           isBookmarked={isBookmarked}
@@ -246,7 +263,6 @@ export default function Reader() {
           setSettingsOpen={setSettingsOpen}
           toggleSidebar={toggleSidebar}
           isSidebarOpen={isSidebarOpen}
-          onOpenGallery={() => setIsGalleryOpen(true)}
           onOpenJournal={() => setIsJournalOpen(true)}
         />
 
@@ -255,13 +271,10 @@ export default function Reader() {
             bookId={bookId}
             bookTitle={currentBook?.title}
             onClose={() => setIsJournalOpen(false)}
-            onJumpToPara={(paraHash) => {
-              setTimeout(() => {
-                const el = document.querySelector(`[data-para-hash="${paraHash}"]`)
-                if (el) {
-                  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                }
-              }, 150)
+            onJumpToPara={(paraHash, chapter, paraIndex) => {
+              const match = /^pdf-(\d+)-/.exec(paraHash)
+              if (match && !isEpub) return goPage(Number(match[1]))
+              goResult({chapter: chapter || currentChapter, para_hash: paraHash, para_index: paraIndex})
             }}
           />
         )}
@@ -278,7 +291,24 @@ export default function Reader() {
           onClose={() => setSettingsOpen(false)}
         />
 
-        <ReaderContent 
+        <nav className="pmStrip pmModes" aria-label="Reading workspace">
+          <button onClick={()=>navigate('/')}>← Library</button>
+          {!isEpub && <>
+            <button aria-pressed={!pdf} onClick={()=>setPage(null)}>Reader</button>
+            <button aria-pressed={pdf} onClick={showPdf}>PDF</button>
+          </>}
+          <button aria-expanded={find} onClick={()=>setFind(!find)}>Find</button>
+          <button onClick={()=>setIsGalleryOpen(true)}>Wiki</button>
+          <button onClick={()=>openModal('lab',{text:chapterText||''})}>Lab</button>
+        </nav>
+        {find && <Find key={currentChapter} bookId={bookId} chapter={currentChapter} go={goResult} close={()=>setFind(false)}/>}
+        {activeModal==='lab' && <Lab bookId={bookId} chapter={currentChapter} text={modalPayload.text} close={closeModal}/>}
+        {pdf ? <Suspense fallback={<p>Opening PDF…</p>}>
+          <Original onPageCount={setPageCount} bookId={bookId} page={page} go={goPage} chapter={currentChapter} highlights={highlights} notes={annotationMap}/>
+        </Suspense> : chapterFailed ? <div className={styles.error} role="alert">
+          <p>Could not load chapter {currentChapter}.</p>
+          <button onClick={() => retryChapter()}>Try again</button>
+        </div> : <ReaderContent key={bookId + '-' + currentChapter + '-' + jump} onOpenPage={isEpub ? undefined : goPage}
           readingMode={readingMode}
           chapterLoading={chapterLoading}
           chapterText={chapterText}
@@ -295,10 +325,10 @@ export default function Reader() {
           currentBook={currentBook}
           minutesLeft={minutesLeft}
           containerRef={containerRef}
-        />
+        />}
 
-        <ReaderFooter 
-          toolbarHidden={toolbarHidden}
+        <ReaderFooter pdf={pdf}
+          toolbarHidden={!pdf && toolbarHidden}
           currentChapter={currentChapter}
           totalChapters={totalChapters}
           minutesLeft={minutesLeft}
@@ -370,7 +400,7 @@ export default function Reader() {
         )}
       </div>
 
-      <Chatbot bookId={bookId} />
+      <Chatbot key={bookId} bookId={bookId} />
 
       {isWordDeckOpen && (
         <aside className={styles.wordDeckPanel} aria-label="Word deck">

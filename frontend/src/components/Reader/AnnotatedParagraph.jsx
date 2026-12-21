@@ -11,6 +11,7 @@ import styles from './AnnotatedParagraph.module.css'
 export default function AnnotatedParagraph({
   children,
   paraHash,
+  paraIndex,
   bookId,
   chapterId,
   annotation,
@@ -71,6 +72,7 @@ export default function AnnotatedParagraph({
       className={styles.paraWrap}
       data-reading-anchor
       data-para-hash={paraHash}
+      data-para-index={paraIndex}
       onContextMenu={handleOpenAnnotation}
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}

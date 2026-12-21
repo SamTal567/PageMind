@@ -65,20 +65,9 @@ export default function ReaderHeader({
           title="Reading Notes & Annotations Journal"
           style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '13px' }}
         >
-          📓 Journal
+          Journal
         </button>
 
-        {/* 🌐 Wiki button — paused for dedicated future enhancement
-        <button
-          className={styles.settingsBtn}
-          onClick={onOpenGallery}
-          aria-label="Character & World Wiki Gallery"
-          title="Character & World Wiki Gallery"
-          style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '13px' }}
-        >
-          🌐 Wiki
-        </button>
-        */}
         <button
           className={styles.settingsBtn}
           onClick={toggleWordDeck}

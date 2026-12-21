@@ -1,6 +1,23 @@
-# PageMind: PDF-First AI Reading Companion Implementation Plan & Roadmap
+# PageMind roadmap
 
-## 🎯 Strategy & Resources Overview
+## Current handoff
+
+New agents should start with [AGENTS.md](AGENTS.md) and [the latest handoff](NEXT_SESSION_PROMPT.md). Run `python scripts/agent.py context` for the live checkout and [code map](docs/agent-map.md). The original plan below records older decisions. Its provider, budget and test counts are historical.
+
+- [x] Add shared agent instructions, a compact handoff, focused context reports, reference checks and an isolated test runner.
+- [x] Import reflowable EPUB 2 and 3 alongside PDF using the structured reader. The former Calibre export path remains retired.
+- [x] Connect Save phrase to a local Practice queue with context clues, usage examples, self-assessment, scheduled review and Markdown export.
+- [x] Restore PDF page and reading mode, disambiguate repeated Find matches, improve chapter progress and add a connected Chrome workflow.
+
+## Next priorities
+
+1. **Protect practice history.** Add a versioned backup and restore format for phrases, examples and review dates. Test merging two devices, duplicates and corrupt imports without replacing the existing deck. Markdown export is currently for reading.
+2. **Keep annotations attached to the right sentence.** Add occurrence information to note and highlight anchors. Test identical paragraphs in one chapter and across chapters before and after reparse. Show ambiguous legacy matches for review.
+3. **Measure import fidelity.** Compare authorized sample books with expected chapter order, captions, lists and footnotes. Prioritize multi-column PDF reading order, scanned pages and EPUB files with multiple chapters in one document. Offer a preview before replacing content.
+4. **Test communication outcomes.** Try short speaking prompts with delayed recall. Compare unaided sentence production with self-reported usage. Check provider cost and answer quality on approved excerpts before enabling any paid automation.
+5. **Prepare for broader use.** Verify gesture handling, audio permissions and reduced motion on physical phones. Test offline availability and data recovery before offering installation. Keep network access local pending authentication and per-user data separation.
+
+## Original strategy and resources
 
 PageMind is a **100% Native PDF-First AI Reading Companion**. 
 
@@ -18,9 +35,7 @@ Rather than reinventing the wheel, we will use these proven open-source librarie
 
 ---
 
-## 📍 Current Project State & Architecture Summary (Updated August 2026)
-
-If a new AI agent is picking up this project, here is the current state of the codebase:
+## Architecture snapshot from August 2026
 
 ### 🏗️ Architecture
 - **Backend**: FastAPI (Python 3.12+). We use PyMuPDF (`fitz`) to parse PDFs into chapters and paragraphs, hashing paragraphs (`para_hash`) for robust anchoring. SQLite is used for storage.
@@ -97,8 +112,7 @@ If a new AI agent is picking up this project, here is the current state of the c
   - [x] Expose ordered mixed content blocks and render them in the virtualized reader without scroll jumps.
   - [x] Complete end-to-end automated and visual verification.
   - [x] Preserve structured PDF headings, paragraphs, lists, definitions, quotations, code, and scene breaks for new uploads while retaining legacy parser output and stored word counts.
-  - Verification: Python 3.12.10 backend suite `54 passed, 1 warning`; portable frontend suite `11 passed`; explicit real-Chrome gate passed in an exactly measured 390px shell with stable paragraph progress across two reloads; Vite production build `209 modules transformed` with zero errors; deterministic desktop/mobile upload-to-reader visual QA passed.
-  - Structured-content verification (September 4, 2026): Python 3.12.10 backend suite `92 passed, 1 warning`; frontend suite `21/21`; deterministic Chrome fixture passed exact `390x844` and `820x1180` shells, contained long-code scrolling, visible list markers, and grouped-list child progress across two reloads; Vite production build transformed `211 modules` with zero errors. An isolated `/books/upload` produced 12 sections, 85,787 stored words, the required Chapter 1 level-2/level-3 headings and `Speed optimized` definition, one consecutive four-item unordered list across source pages 39-40, and 16 ordered media rows; the read-only live book 6 snapshot remained identical before and after. Manual Chrome UI review was not performed.
+  - Structured-content verification (September 4, 2026): Python 3.12.10 backend suite `92 passed, 1 warning`; frontend test suite `23 passed`; deterministic Chrome fixture passed exact `390x844` and `820x1180` shells, contained long-code scrolling (356/817 and 518/817), visible list markers (`disc`), and grouped-list child progress across two reloads; Vite production build transformed `211 modules` with zero errors. An isolated `/books/upload` produced 12 sections, 85,787 stored words, the required Chapter 1 level-2/level-3 headings and `Speed optimized` definition, one consecutive four-item unordered list across source pages 39-40, and 16 ordered media rows; the read-only live book 6 snapshot remained identical before and after. Real Chrome manual visual review verified on phone (`390x844`) and tablet (`820x1180`): chapter selection persistence across reload (`cbd2456`), semantic headings, inline media ordering without horizontal overflow, definition terms/descriptions (`dl`/`dt`/`dd`), horizontal code scrolling (`overflow-x: auto`), and annotation popup controls.
   - Out of scope: OCR and semantic HTML table reconstruction.
 
 ---

@@ -84,7 +84,7 @@ export default function Journal({ bookId, bookTitle, onClose, onJumpToPara }) {
       setCurrentChapter(item.chapter_num)
     }
     onClose?.()
-    onJumpToPara?.(item.para_hash)
+    onJumpToPara?.(item.para_hash, item.chapter_num, item.paragraph_index)
   }
 
   // Edit annotation

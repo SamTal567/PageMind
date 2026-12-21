@@ -1,18 +1,18 @@
 .heading {
   margin: 1.75em 0 0.65em;
   font-family: var(--pm-font-display);
-  font-weight: 500;
+  font-weight: 650;
   line-height: 1.25;
   color: var(--pm-color-text-primary);
   text-wrap: balance;
 }
 
 h2.heading {
-  font-size: clamp(1.35rem, 1.15rem + 0.8vw, 1.7rem);
+  font-size: max(1.45em, 1.55rem);
 }
 
 h3.heading {
-  font-size: clamp(1.15rem, 1.05rem + 0.45vw, 1.4rem);
+  font-size: max(1.25em, 1.35rem);
 }
 
 .paragraph {
@@ -114,4 +114,10 @@ h3.heading {
     padding: 0.8rem;
     font-size: 0.84em;
   }
+}
+
+/* Retain the original start number, letter, or glyph across split lists. */
+.listItem[data-list-marker]::marker {
+  content: attr(data-list-marker) "  ";
+  font-variant-numeric: tabular-nums;
 }

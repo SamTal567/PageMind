@@ -51,7 +51,7 @@ function formatMessageContent(content) {
 }
 
 const QUICK_PROMPTS = [
-  '📖 Explain this chapter',
+  'Recap what I just read, citing the passages',
   '🎭 Summarize key themes',
   '👥 Who are the main characters?',
   '💡 What is the main takeaway?'
@@ -93,7 +93,7 @@ export default function Chatbot({ bookId }) {
           setMessages(history.map((m) => ({
             id: m.id ? String(m.id) : crypto.randomUUID(),
             role: m.role,
-            content: m.content,
+            content: m.content, sources: m.sources,
             time: m.created_at,
           })))
         } else {
@@ -138,6 +138,10 @@ export default function Chatbot({ bookId }) {
         sessionId,
         message: text,
         chapterNum: currentChapter,
+        context: { pdf_page: Number(document.querySelector('[data-pdf-page]')?.dataset.pdfPage) || undefined,
+          visible_hash: Array.from(document.querySelectorAll('[data-para-hash]'))
+          .filter(el => el.getBoundingClientRect().bottom <= window.innerHeight - 36)
+          .at(-1)?.dataset.paraHash },
         signal: controller.signal,
       })
       // Only update state if this request wasn't aborted (i.e. session didn't change)
@@ -145,7 +149,7 @@ export default function Chatbot({ bookId }) {
         setMessages((m) => [...m, {
           id: crypto.randomUUID(),
           role: 'assistant',
-          content: reply.content,
+          content: reply.content, sources: reply.sources,
           time: new Date().toISOString(),
         }])
       }
@@ -184,6 +188,7 @@ export default function Chatbot({ bookId }) {
         className={`${styles.sidebar} ${isChatOpen ? styles.open : ''}`}
         aria-label="Reading companion"
         aria-hidden={!isChatOpen}
+        inert={isChatOpen ? undefined : ""}
       >
         <header className={styles.header}>
           <div className={styles.headerInfo}>
@@ -210,7 +215,7 @@ export default function Chatbot({ bookId }) {
           {messages.length === 0 && !isLoading && (
             <div className={styles.emptyWrap}>
               <p className={styles.empty}>
-                Ask me anything about what you're reading — characters, plot, words, themes.
+                Ask about the story so far. {currentBook?.format !== 'epub' && 'In PDF mode, chat uses earlier pages only. '}Sending a question shares relevant excerpts with your AI provider and may use credits.
               </p>
             </div>
           )}
@@ -220,6 +225,19 @@ export default function Chatbot({ bookId }) {
               className={`${styles.msg} ${styles[msg.role]}`}
             >
               <div>{formatMessageContent(msg.content)}</div>
+              {msg.sources?.map((source, i) => (
+                <details key={i} style={{marginTop:8,fontSize:'0.86em'}}>
+                  <summary style={{cursor:'pointer'}}>[{i+1}] Chapter {source.chapter}{source.page ? ' · p. '+source.page : ''}</summary>
+                  <blockquote>{source.text}</blockquote>
+                  <button onClick={() => {
+                    localStorage.removeItem('pm_pdf_resume_'+bookId)
+                    sessionStorage.setItem('pm_scroll_'+bookId+'_'+source.chapter,
+                      JSON.stringify({version:2, paraHash:source.para_hash}))
+                    localStorage.setItem('pm_chapter_'+bookId, source.chapter)
+                    location.reload()
+                  }}>Go to passage ↗</button>
+                </details>
+              ))}
               {msg.time && (
                 <span className={styles.timestamp}>{formatTime(msg.time)}</span>
               )}

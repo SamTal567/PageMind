@@ -1,0 +1,6 @@
+---
+description: Shared PageMind project context
+alwaysApply: true
+---
+
+Read @AGENTS.md and follow the shared project guidance. Start with `python scripts/agent.py context` from the repository root. Without a shell, read @NEXT_SESSION_PROMPT.md and @docs/agent-map.md.

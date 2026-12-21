@@ -5,6 +5,8 @@ const useRsvpStore = create(
   persist(
     (set, get) => ({
       wpm: 300,               // words per minute — persisted
+      phrases: false,
+      togglePhrases: () => set(s=>({phrases:!s.phrases})),
       isPlaying: false,
       currentWordIndex: 0,
       words: [],              // current word array being read

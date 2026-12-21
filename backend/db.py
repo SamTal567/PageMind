@@ -314,7 +314,15 @@ async def insert_book(db: aiosqlite.Connection, title: str, author: Optional[str
 
 async def list_books(db: aiosqlite.Connection) -> List[dict]:
     """Retrieve all books sorted newest first."""
-    cur = await db.execute("SELECT * FROM books ORDER BY added_at DESC")
+    cur = await db.execute("""
+        SELECT b.*, (SELECT count(*) FROM chapters WHERE book_id=b.id) AS chapters_count,
+               coalesce(q.attempts,0) AS quiz_attempts, coalesce(q.points,0) AS quiz_points,
+               coalesce(q.possible,0) AS quiz_possible
+        FROM books b LEFT JOIN (
+            SELECT book_id, count(*) AS attempts, sum(score) AS points, sum(total) AS possible
+            FROM quiz_results GROUP BY book_id
+        ) q ON b.id=q.book_id ORDER BY added_at DESC
+    """)
     rows = await cur.fetchall()
     return [dict(r) for r in rows]
 
@@ -328,12 +336,10 @@ async def get_book(db: aiosqlite.Connection, book_id: int) -> Optional[dict]:
 
 async def update_book(db: aiosqlite.Connection, book_id: int, title: Optional[str] = None, author: Optional[str] = None) -> None:
     """Update title and/or author of an existing book."""
-    if title and author:
-        await db.execute("UPDATE books SET title=?, author=? WHERE id=?", (title, author, book_id))
-    elif title:
-        await db.execute("UPDATE books SET title=? WHERE id=?", (title, book_id))
-    elif author:
-        await db.execute("UPDATE books SET author=? WHERE id=?", (author, book_id))
+    await db.execute(
+        "UPDATE books SET title=COALESCE(?, title), author=COALESCE(?, author) WHERE id=?",
+        (title, author, book_id),
+    )
     await db.commit()
 
 
@@ -525,14 +531,21 @@ async def relink_paragraph_records(db: aiosqlite.Connection, book_id: int,
                                    links: list[dict]) -> None:
     """Relink captured records only when the same paragraph survives in the same chapter."""
     for link in links:
-        cur = await db.execute(
-            """SELECT c.id
-               FROM chapters c
-               JOIN paragraphs p ON p.chapter_id = c.id AND p.book_id = c.book_id
-               WHERE c.book_id=? AND c.number=? AND p.para_hash=?
-               LIMIT 1""",
-            (book_id, link["chapter_number"], link["para_hash"]),
-        )
+        if link["para_hash"].startswith("pdf-"):
+            # Page selections are keyed to the original PDF, not a reflow paragraph.
+            cur = await db.execute(
+                "SELECT id FROM chapters WHERE book_id=? AND number=?",
+                (book_id, link["chapter_number"]),
+            )
+        else:
+            cur = await db.execute(
+                """SELECT c.id
+                   FROM chapters c
+                   JOIN paragraphs p ON p.chapter_id = c.id AND p.book_id = c.book_id
+                   WHERE c.book_id=? AND c.number=? AND p.para_hash=?
+                   LIMIT 1""",
+                (book_id, link["chapter_number"], link["para_hash"]),
+            )
         chapter = await cur.fetchone()
         if chapter is None:
             continue
@@ -870,8 +883,11 @@ async def list_annotations(db: aiosqlite.Connection, book_id: int) -> List[dict]
                   c.number AS chapter_num, 
                   c.title AS chapter_title
            FROM annotations a
-           LEFT JOIN paragraphs p ON a.book_id = p.book_id AND a.para_hash = p.para_hash
-           LEFT JOIN chapters c ON a.chapter_id = c.id
+           LEFT JOIN paragraphs p ON p.id = (
+               SELECT min(id) FROM paragraphs
+               WHERE book_id=a.book_id AND chapter_id=a.chapter_id AND para_hash=a.para_hash
+           )
+           LEFT JOIN chapters c ON a.chapter_id = c.id AND a.book_id = c.book_id
            WHERE a.book_id = ?
            ORDER BY a.created_at DESC""",
         (book_id,)
@@ -1043,7 +1059,7 @@ async def get_chat_history(db: aiosqlite.Connection, book_id: int,
                             session_id: str, limit: int = 20) -> List[dict]:
     """Retrieve recent chronological chat history for a session."""
     cur = await db.execute(
-        "SELECT * FROM chat_history WHERE book_id=? AND session_id=? ORDER BY created_at DESC LIMIT ?",
+        "SELECT * FROM chat_history WHERE book_id=? AND session_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
         (book_id, session_id, limit),
     )
     rows = await cur.fetchall()

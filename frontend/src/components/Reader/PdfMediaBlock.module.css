@@ -53,3 +53,6 @@
   color: var(--pm-color-text-muted);
   text-align: center;
 }
+
+.source {color:var(--pm-color-text-primary);padding:7px 10px;text-decoration:underline;text-underline-offset:4px}
+.source:hover {color:var(--pm-color-accent)}

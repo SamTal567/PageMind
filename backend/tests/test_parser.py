@@ -489,3 +489,38 @@ def test_structured_tier_two_keeps_lines_after_sanitized_away_repaired_line(
         [block["text"] for block in chapter["blocks"]] for chapter in structured
     ]
     assert structured_block_text == [[text] for text in expected_text]
+
+
+def test_repeated_dialogue_survives_in_body():
+    lines = [(y, 10, "I disagree.", 12, 80) for y in (95, 330, 520)]
+    assert parser_module._strip_headers_footers(lines, 1000, {"i disagree.": 4}) == lines[1:]
+
+
+def test_unsegmented_long_pdf_preserves_layout_and_pages(tmp_path):
+    path = tmp_path / "long.pdf"
+    with fitz.open() as doc:
+        for number in range(18):
+            page = doc.new_page()
+            page.insert_text((65, 128), "An ordinary opening sentence for this section.", fontsize=11)
+            page.insert_text((65, 164), "Useful expressions", fontsize=13, fontname="hebo")
+            for i in range(35):
+                page.insert_text((65, 194+i*15), f"Example {number}-{i} lets the reader practise speaking a little every day.", fontsize=11)
+        doc.save(path)
+    chapters = extract_chapters(str(path), structured_text=True)
+    assert len(chapters) == 2
+    assert [b["page"] for c in chapters for b in c["blocks"] if b["type"] == "heading"] == list(range(1,19))
+
+
+def test_named_chapter_descendant_is_an_in_chapter_heading(tmp_path):
+    path = tmp_path / "named.pdf"
+    with fitz.open() as doc:
+        for title in ["Early years", "The journey", "Returning home"]:
+            page = doc.new_page()
+            page.insert_text((65, 94), title, fontsize=12)
+            page.insert_text((65, 128), "Ordinary prose with enough words to establish a body font.", fontsize=12)
+        doc.set_toc([[1, "Early years", 1], [2, "The journey", 2], [1, "Returning home", 3]])
+        doc.save(path)
+    chapters = extract_chapters(str(path), structured_text=True)
+    assert [c["title"] for c in chapters] == ["Early years", "Returning home"]
+    assert chapters[0]["blocks"][1]["type"] == "heading"
+    assert chapters[0]["blocks"][1]["text"] == "The journey"

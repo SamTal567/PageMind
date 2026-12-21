@@ -189,3 +189,41 @@ async def search_vector_chunks(db: aiosqlite.Connection, book_id: int, query: st
         )
         rows = await cur.fetchall()
         return [{"para_hash": r["para_hash"], "text": r["text"], "distance": 0.5} for r in rows]
+
+
+async def read_passages(db, book_id, chapter, boundary, question):
+    """Rank locally within read chapters and the last fully visible paragraph."""
+    import os
+    import re
+
+    cutoff = -1
+    if isinstance(boundary, str) and boundary:
+        row = await (await db.execute(
+            """SELECT min(p.para_index) FROM paragraphs p JOIN chapters c ON c.id=p.chapter_id
+               WHERE p.book_id=? AND c.number=? AND p.para_hash=?""",
+            (book_id, chapter, boundary))).fetchone()
+        if row[0] is not None:
+            cutoff = row[0]
+    terms = list(dict.fromkeys(re.findall(r"\w{4,}", question.lower())))[:8]
+    vectors = []
+    if os.getenv("PAGEMIND_AUTO_INDEX") == "1" and os.getenv("PAGEMIND_TEXT_PROVIDER") != "sarvam":
+        vectors = await search_vector_chunks(db, book_id, question, limit=12)
+    hashes = [v["para_hash"] for v in vectors]
+    scores = ["(instr(lower(p.text), ?) > 0)" for _ in terms]
+    scores.extend("3 * (p.para_hash = ?)" for _ in hashes)
+    score = " + ".join(scores) or "0.0"
+    # On a PDF page only earlier pages have been read with confidence.
+    if type(boundary) is int:
+        scope = "c.number<=? AND p.source_page<?"
+        bounds = (chapter, boundary)
+    else:
+        scope = "(c.number<? OR (c.number=? AND p.para_index<=?))"
+        bounds = (chapter, chapter, cutoff)
+    rows = await db.execute(f"""
+        SELECT c.number AS chapter, p.source_page AS page, p.para_hash,
+               substr(p.text,1,850) AS text, {score} AS relevance
+        FROM paragraphs p JOIN chapters c ON c.id=p.chapter_id
+        WHERE p.book_id=? AND c.book_id=? AND {scope}
+        ORDER BY relevance DESC, c.number DESC, p.para_index DESC LIMIT 5
+    """, (*terms, *hashes, book_id, book_id, *bounds))
+    return [dict(row) for row in await rows.fetchall()]

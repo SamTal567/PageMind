@@ -1,0 +1,68 @@
+.practice {
+  color: var(--pm-color-text-primary);
+  line-height: 1.55;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.practice h3, .practice h4 {text-wrap: balance; font-family: var(--pm-font-display)}
+.practice p {text-wrap: pretty}
+.spread {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(255px, 29%);
+  border: 1px solid var(--pm-color-border);
+  background: var(--pm-color-surface);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.card, .spread aside {padding: clamp(22px, 3vw, 42px)}
+.eyebrow, .practice small {font: 600 13px/1.5 var(--pm-font-sans); color: var(--pm-color-accent)}
+.eyebrow {display:flex; align-items:center; gap: 10px}
+.eyebrow::before {content:''; background:currentColor; height:2px; width:28px}
+.card h3 {font-size: clamp(26px, 3.1vw, 40px); line-height:1.18; font-weight:500; margin:22px 0}
+.source {font-style: italic; color: var(--pm-color-text-muted); margin-bottom:20px; font-size:14px}
+.practice button, .practice input, .practice textarea {
+  color:inherit;
+  background:var(--pm-color-bg);
+  border:1px solid var(--pm-color-border);
+  padding:11px 16px;
+  min-height:44px;
+  border-radius:8px;
+  font:inherit;
+}
+.practice button {cursor:pointer; font-size:14px; font-weight:600}
+.practice button:hover {border-color:var(--pm-color-accent)}
+.practice button.primary, .add button {background:var(--ink); color:var(--paper)}
+.card > button {margin-top:18px}
+.card textarea {display:block; width:100%; resize:vertical; margin:8px 0 18px; font-size:16px}
+.spread aside {background:var(--ink); color:var(--paper); display:flex; flex-direction:column; justify-content:center}
+.spread aside h3 {font-size:26px; font-weight:500}
+.total {font:500 72px/1.05 var(--pm-font-display); margin:18px 0 6px}
+.total span {font-size:26px}
+.track {height:5px; overflow:hidden; margin:18px 0; border-radius:4px; background:color-mix(in srgb, currentColor 24%, transparent)}
+.track div {height:100%; background:var(--paper)}
+.spread aside small {color:inherit; margin-top:12px; font-weight:400}
+.add, .actions, .collection article {display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+.add {margin:24px 0 8px}
+.add input {flex:1; min-width:min(100%,220px); background:var(--pm-color-surface); font-size:16px}
+.collection {position:relative; border-top:1px solid var(--pm-color-border); padding-top:18px; margin-top:22px}
+.collection summary {cursor:pointer; font-weight:600; padding:10px 140px 14px 0}
+.collection article {justify-content:space-between; border-top:1px solid var(--pm-color-border); padding:18px 0}
+.collection article div {flex:1; min-width:0}
+.collection h4 {font-weight:600; font-size:24px}
+.collection .export {position:absolute; top:18px; right:0; background:transparent; border:0; padding-inline:0; text-decoration:underline}
+@media(max-width:760px) {
+  .spread {grid-template-columns:1fr}
+  .spread aside {display:grid;grid-template-columns:auto 1fr; align-items:center; gap:3px 16px; padding-block:16px}
+  .spread aside h3, .track {display:none}
+  .total {grid-row:span 2; font-size:42px; margin:0}
+  .total span {font-size:19px}
+  .spread aside small {grid-column:span 2; margin:0}
+  .actions button {flex:1 1 auto}
+  .add button {flex:auto}
+  .card > button {width:100%}
+}
+
+@media(max-width:540px) {
+  .collection article div {flex-basis:100%}
+}

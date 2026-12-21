@@ -95,9 +95,10 @@ export function findFirstVisibleParagraphIndex(virtualItems, blocks, viewportSta
   return visible.find((item) => getReadingAnchors(blocks[item.index]).length > 0)?.index ?? null
 }
 
-export function serializeReadingPosition(block, blockIndex) {
+export function serializeReadingPosition(block, blockIndex, fraction) {
   return JSON.stringify({
     version: 2,
+    fraction,
     paraHash: block.para_hash ?? null,
     paraIndex: block.index ?? block.para_index ?? blockIndex,
   })
@@ -135,8 +136,14 @@ export function resolveReadingPosition(saved, blocks) {
       return null
     }
 
-    return findAnchor((anchor) => anchor.para_hash === position.paraHash)
-      ?? findAnchor((anchor) => (anchor.index ?? anchor.para_index) === position.paraIndex)
+    // Identical paragraphs share a hash. Prefer the exact occurrence, then allow
+    // recovery after a reparse has shifted the text or changed the hash.
+    const sameHash = anchor => !!position.paraHash && anchor.para_hash === position.paraHash
+    const sameIndex = anchor => Number.isInteger(position.paraIndex) &&
+      (anchor.index ?? anchor.para_index) === position.paraIndex
+    return findAnchor(anchor => sameIndex(anchor) && sameHash(anchor))
+      ?? findAnchor(sameHash)
+      ?? findAnchor(sameIndex)
   } catch {
     return null
   }
@@ -152,4 +159,34 @@ export function estimateContentBlockSize(block) {
   if (block?.type === 'scene_break') return 48
   if (block?.type === 'heading') return 96
   return 150
+}
+
+
+export function pdfPosition(storage, bookId) {
+  try {
+    const saved = JSON.parse(storage.getItem('pm_pdf_resume_' + bookId))
+    if (Number.isSafeInteger(saved?.page) && Number.isSafeInteger(saved.total) &&
+        saved.page >= 1 && saved.page <= saved.total) return saved
+  } catch {
+    // A broken or obsolete position should never prevent opening a book.
+  }
+  return null
+}
+
+export function libraryPosition(storage, book) {
+  const pdf = book.format !== 'epub' && pdfPosition(storage, book.id)
+  if (pdf) return { label: 'PDF page ' + pdf.page + ' of ' + pdf.total, ratio: pdf.page / pdf.total }
+  const chapter = book.progress_chapter || 1
+  const count = book.chapters_count
+  let fraction = 0
+  try {
+    const saved = JSON.parse(storage.getItem('pm_scroll_' + book.id + '_' + chapter))
+    if (Number.isFinite(saved?.fraction)) fraction = Math.max(0, Math.min(1, saved.fraction))
+  } catch {
+    // Old clients only saved an anchor.
+  }
+  return {
+    label: 'Chapter ' + chapter + (count ? ' of ' + count : ''),
+    ratio: count ? Math.min(1, (chapter - 1 + fraction) / count) : 0,
+  }
 }

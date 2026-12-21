@@ -6,7 +6,7 @@ import { listHighlights } from '../../api/highlights'
 import { listAnnotations } from '../../api/annotations'
 import styles from './Reader.module.css'
 
-export default function ChapterSidebar({ bookId, bookTitle, coverUrl, totalChapters, isOpen, onClose }) {
+export default function ChapterSidebar({ goPage, goChapter, bookId, bookTitle, coverUrl, totalChapters, isOpen, onClose }) {
   const [chapters, setChapters] = useState([])
   const [bookmarks, setBookmarks] = useState([])
   const [highlights, setHighlights] = useState([])
@@ -14,11 +14,12 @@ export default function ChapterSidebar({ bookId, bookTitle, coverUrl, totalChapt
   const [loading, setLoading] = useState(false)
   const [activeTab, setActiveTab] = useState('chapters') // 'chapters', 'bookmarks', 'journal'
   const currentChapter = useReaderStore((s) => s.currentChapter)
-  const setCurrentChapter = useReaderStore((s) => s.setCurrentChapter)
+  const [loadError, setLoadError] = useState(false)
 
   useEffect(() => {
     if (!isOpen || !bookId) return
     setLoading(true)
+    setLoadError(false)
     Promise.all([
       listChapters(bookId),
       listBookmarks(bookId),
@@ -31,6 +32,7 @@ export default function ChapterSidebar({ bookId, bookTitle, coverUrl, totalChapt
         setHighlights(hls)
         setAnnotations(anns)
       })
+      .catch(() => setLoadError(true))
       .finally(() => setLoading(false))
   }, [isOpen, bookId])
 
@@ -54,7 +56,10 @@ export default function ChapterSidebar({ bookId, bookTitle, coverUrl, totalChapt
         className={`${styles.chSidebar} ${isOpen ? styles.chSidebarOpen : ''}`}
         aria-label="Chapter list"
         aria-hidden={!isOpen}
+        inert={isOpen ? undefined : ""}
+        onKeyDown={e => { if (e.key === "Escape") onClose() }}
       >
+        {loadError && <p role="alert">Could not load the list. Reopen to try again.</p>}
         {/* Header with book info */}
         <div className={styles.chHeader}>
           <div className={styles.chHeaderThumb}>
@@ -123,7 +128,7 @@ export default function ChapterSidebar({ bookId, bookTitle, coverUrl, totalChapt
                   <button
                     className={`${styles.chBtn} ${ch.number === currentChapter ? styles.chBtnActive : ''}`}
                     onClick={() => {
-                      setCurrentChapter(ch.number)
+                      goChapter(ch.number)
                       onClose()
                     }}
                   >
@@ -159,7 +164,8 @@ export default function ChapterSidebar({ bookId, bookTitle, coverUrl, totalChapt
                     <button
                       className={`${styles.chBtn} ${bm.chapter_num === currentChapter ? styles.chBtnActive : ''}`}
                       onClick={() => {
-                        setCurrentChapter(bm.chapter_num)
+                        if (bm.page_number) goPage(bm.page_number)
+                        else goChapter(bm.chapter_num)
                         onClose()
                       }}
                     >

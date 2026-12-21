@@ -1,25 +1,9 @@
-"""
-PageMind — AI Scene Visualizer & Multi-Engine Image Synthesis Service.
-
-This service transforms literary book passages into high-quality visual art.
-Key pipeline highlights:
-  1. **3-Tier Context Prompt Directing (LLM Art Director)**:
-     - Blends active passage + surrounding paragraphs + RAG background lore into a dense, cinematic prompt.
-  2. **5-Engine Hybrid Image Generation Pipeline**:
-     - Engine 1: Active Provider (OpenAI DALL-E 3 / Gemini Imagen)
-     - Engine 2: HuggingFace FLUX.1-schnell
-     - Engine 3: Fal.ai FLUX.1-schnell
-     - Engine 4: Pollinations FLUX engine (deterministic seed, public access)
-     - Engine 5: Curated Unsplash topic-aware matching & procedural SVG canvas fallback (100% fail-safe guarantee)
-  3. **Auto-Visualization**: Automatically identifies visually evocative scene moments when entering a chapter.
-  4. **Character Wiki Gallery Integration**: Extracts character names from portraits and auto-generates lore bios.
-"""
+"""Selected-passage illustration through an explicitly enabled fal renderer."""
 from __future__ import annotations
 import os
 import re
 import json
 import uuid
-import urllib.parse
 import logging
 import httpx
 import aiosqlite
@@ -28,211 +12,47 @@ from typing import Optional, List, Dict, Any
 
 from ai_provider.registry import get_provider
 import db as database
-import rag
 
 log = logging.getLogger(__name__)
 
 # Filesystem storage directory for generated scene imagery
-STORAGE_IMAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "storage", "images"))
+STORAGE_IMAGES_DIR = os.path.abspath(os.path.join(os.getenv("STORAGE_PATH", "./storage"), "images"))
 
 # Concurrency lock ensuring identical passages are not generated in duplicate parallel tasks
 _image_gen_lock = asyncio.Lock()
 
 
-def resolve_topic_artwork_url(prompt_or_text: str, mode: str = "scene") -> str:
-    """
-    Topic-aware fallback image selector.
-    Inspects passage text for physical and environmental keywords (ocean, forest, fire, rain, city, stars)
-    and returns a matching high-resolution thematic photograph.
-    """
-    text = prompt_or_text.lower()
-    
-    if mode == "character":
-        return "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=1024&q=80"
-    elif mode == "mood":
-        return "https://images.unsplash.com/photo-1518241353330-0f7941c2d9b5?auto=format&fit=crop&w=1024&q=80"
-    elif mode == "abstract":
-        return "https://images.unsplash.com/photo-1541701494587-cb58502866ab?auto=format&fit=crop&w=1024&q=80"
-
-    # Environment topic matching
-    if any(w in text for w in ['wave', 'ocean', 'sea', 'water', 'beach', 'coast', 'surf', 'chilling', 'sweat']):
-        return "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1024&q=80"
-    elif any(w in text for w in ['forest', 'tree', 'wood', 'jungle', 'nature', 'leaf', 'green', 'pine']):
-        return "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1024&q=80"
-    elif any(w in text for w in ['fire', 'flame', 'burn', 'ember', 'warm', 'heat', 'smoke']):
-        return "https://images.unsplash.com/photo-1517824806704-9040b037703b?auto=format&fit=crop&w=1024&q=80"
-    elif any(w in text for w in ['rain', 'storm', 'thunder', 'cloud', 'dark', 'gloom', 'wind', 'cold']):
-        return "https://images.unsplash.com/photo-1515694346937-94d85e41e6f0?auto=format&fit=crop&w=1024&q=80"
-    elif any(w in text for w in ['city', 'street', 'building', 'room', 'window', 'house', 'light', 'door', 'hall']):
-        return "https://images.unsplash.com/photo-1514565131-fce0801e5785?auto=format&fit=crop&w=1024&q=80"
-    elif any(w in text for w in ['star', 'galaxy', 'space', 'cosmos', 'night', 'moon']):
-        return "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1024&q=80"
-    elif any(w in text for w in ['mountain', 'peak', 'snow', 'cliff', 'rock', 'alpine']):
-        return "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1024&q=80"
-    else:
-        return "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1024&q=80"
+def check_renderer():
+    if os.getenv("PAGEMIND_IMAGE_PROVIDER") != "fal" or not os.getenv("FAL_KEY"):
+        raise ValueError("Illustrations are off. Configure PAGEMIND_IMAGE_PROVIDER=fal and FAL_KEY.")
 
 
 async def generate_scene_image(prompt: str, filename_prefix: str = "visual", mode: str = "scene") -> str:
-    """
-    Multi-Engine Hybrid Image Generation Pipeline.
-
-    Sequentially attempts:
-      1. Provider native image generation (DALL-E 3 / Imagen).
-      2. HuggingFace FLUX.1-schnell inference (if HF_TOKEN configured).
-      3. Fal.ai FLUX.1-schnell (if FAL_KEY configured).
-      4. Pollinations FLUX Engine (public free endpoint with deterministic seed).
-      5. Curated Unsplash topic matcher & procedural SVG canvas (guaranteed 100% fail-safe).
-
-    Returns:
-        str: Relative web URL path (e.g. `/storage/images/visual_abc123.jpg`).
-    """
+    """Only contact the explicitly selected renderer. Never substitute stock art."""
+    check_renderer()
     os.makedirs(STORAGE_IMAGES_DIR, exist_ok=True)
-    filename = f"{filename_prefix}_{uuid.uuid4().hex[:10]}.jpg"
-    filepath = os.path.join(STORAGE_IMAGES_DIR, filename)
-    clean_prompt = prompt.strip()
-
-    # ──── Engine 1: Provider Native Image Engine (OpenAI DALL-E / Gemini Imagen) ────
-    try:
-        provider = get_provider()
-        log.info("Attempting Engine 1 (Active Provider Image Gen)...")
-        res_path = await provider.generate_image(clean_prompt, filepath)
-        if res_path and os.path.exists(res_path) and os.path.getsize(res_path) > 1000:
-            log.info("Engine 1 (Provider Image Gen) succeeded.")
-            return f"/storage/images/{filename}"
-    except Exception as e:
-        log.info("Engine 1 (Provider Native) bypassed/failed: %s", e)
-
-    # ──── Engine 2: HuggingFace FLUX.1-schnell ────────────────────────────────────────
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
-    if hf_token:
-        try:
-            log.info("Attempting Engine 2 (HuggingFace FLUX.1-schnell)...")
-            hf_url = "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell"
-            async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
-                resp = await client.post(
-                    hf_url,
-                    headers={
-                        "Authorization": f"Bearer {hf_token}",
-                        "Content-Type": "application/json",
-                    },
-                    json={"inputs": clean_prompt},
-                )
-                if resp.status_code == 200 and len(resp.content) > 1000:
-                    with open(filepath, "wb") as f:
-                        f.write(resp.content)
-                    log.info("Engine 2 (HuggingFace FLUX) succeeded.")
-                    return f"/storage/images/{filename}"
-                else:
-                    log.warning("Engine 2 HuggingFace returned status %s: %s",
-                                resp.status_code, resp.text[:200])
-        except Exception as err:
-            log.warning("Engine 2 HuggingFace unavailable: %s", err)
-
-    # ──── Engine 3: Fal.ai FLUX.1-schnell ────────────────────────────────────────────
-    fal_key = os.environ.get("FAL_KEY", "").strip()
-    if fal_key:
-        try:
-            log.info("Attempting Engine 3 (fal.ai FLUX.1-schnell)...")
-            async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-                resp = await client.post(
-                    "https://fal.run/fal-ai/flux/schnell",
-                    headers={"Authorization": f"Key {fal_key}", "Content-Type": "application/json"},
-                    json={"prompt": clean_prompt, "image_size": "square_hd", "num_images": 1},
-                )
-                if resp.status_code == 200:
-                    img_url = (resp.json().get("images") or [{}])[0].get("url", "")
-                    if img_url:
-                        img_resp = await client.get(img_url)
-                        if img_resp.status_code == 200 and len(img_resp.content) > 1000:
-                            with open(filepath, "wb") as f:
-                                f.write(img_resp.content)
-                            log.info("Engine 3 (fal.ai FLUX) succeeded.")
-                            return f"/storage/images/{filename}"
-                else:
-                    log.warning("Engine 3 fal.ai returned status %s: %s", resp.status_code, resp.text[:200])
-        except Exception as err:
-            log.warning("Engine 3 fal.ai failed: %s", err)
-
-    # ──── Engine 4: Pollinations FLUX (Public Free Engine) ───────────────────────────
-    short_words = [w for w in clean_prompt.split() if len(w) > 3 and w.isalpha()]
-    short_prompt = " ".join(short_words[:10]) or clean_prompt[:150]
-    encoded_prompt = urllib.parse.quote(short_prompt)
-    det_seed = abs(hash(short_prompt)) % 9999
-    pollinations_urls = [
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&width=1024&height=1024&seed={det_seed}&nologo=true",
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&width=1024&height=1024&nologo=true",
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true",
-    ]
-
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        for url in pollinations_urls:
-            try:
-                resp = await client.get(url)
-                if resp.status_code == 200 and len(resp.content) > 1000:
-                    with open(filepath, "wb") as f:
-                        f.write(resp.content)
-                    log.info("Engine 4 (Pollinations FLUX) succeeded.")
-                    return f"/storage/images/{filename}"
-            except Exception as err:
-                log.warning("Engine 4 Pollinations attempt failed: %s", err)
-
-    # ──── Fallback 1: Topic-Aware Curated Photographic Matcher ───────────────────────
-    log.info("Attempting Fallback 1 (Topic-Aware Scene Matcher)...")
-    try:
-        topic_url = resolve_topic_artwork_url(clean_prompt, mode=mode)
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-            resp = await client.get(topic_url)
-            if resp.status_code == 200 and len(resp.content) > 1000:
-                with open(filepath, "wb") as f:
-                    f.write(resp.content)
-                log.info("Fallback 1 (Topic-Aware Matcher) succeeded.")
-                return f"/storage/images/{filename}"
-    except Exception as e:
-        log.error("Fallback 1 Topic-Aware failed: %s", e)
-
-    # ──── Fallback 2: Procedural Stylized SVG Canvas ─────────────────────────────────
-    log.info("Fallback 2 (SVG Canvas Fallback) generating vector graphic...")
-    svg_content = f'''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-        <defs>
-            <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#111827"/>
-                <stop offset="100%" stop-color="#1f2937"/>
-            </linearGradient>
-        </defs>
-        <rect width="1024" height="1024" fill="url(#g)"/>
-        <circle cx="512" cy="400" r="180" fill="#6366f1" opacity="0.25"/>
-        <text x="512" y="480" font-family="system-ui, sans-serif" font-size="36" font-weight="bold" fill="#f3f4f6" text-anchor="middle">🎨 Scene Visualization</text>
-        <text x="512" y="540" font-family="system-ui, sans-serif" font-size="20" fill="#9ca3af" text-anchor="middle">PageMind AI Reader</text>
-    </svg>'''
-    filepath_svg = filepath.replace(".jpg", ".svg")
-    filename_svg = filename.replace(".jpg", ".svg")
-    with open(filepath_svg, "w", encoding="utf-8") as f:
-        f.write(svg_content)
-    return f"/storage/images/{filename_svg}"
+    filename = f"{uuid.uuid4().hex}.jpg"
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.post("https://fal.run/fal-ai/flux/schnell",
+            headers={"Authorization": "Key " + os.environ["FAL_KEY"]},
+            json={"prompt": prompt, "image_size": "square_hd", "num_images": 1, "output_format": "jpeg"})
+        response.raise_for_status()
+        image = await client.get(response.json()["images"][0]["url"])
+        image.raise_for_status()
+        if not image.content.startswith(bytes.fromhex("ffd8")):
+            raise ValueError("Renderer did not return a JPEG")
+        with open(os.path.join(STORAGE_IMAGES_DIR, filename), "wb") as output:
+            output.write(image.content)
+    return f"/storage/images/{filename}"
 
 
-# Backward compatibility alias
 generate_flux_image = generate_scene_image
 
 
 async def create_scene_prompt(db: aiosqlite.Connection, book_id: int,
                               selected_text: str, para_hash: str,
                               mode: str = "scene") -> str:
-    """
-    3-Tier Context LLM Art Director:
-      1. Passage: Direct excerpt selected by the user.
-      2. Local Context: Immediate adjacent paragraphs from chapter.
-      3. Global Lore: RAG vector matches retrieving relevant characters or environmental lore.
-    """
-    # Tier 2: Surrounding chapter context
-    para_ctx = await database.get_paragraph_with_context(db, book_id, para_hash)
-    surrounding_text = para_ctx["context_text"] if para_ctx else selected_text
-
-    # Tier 3: Global RAG vector search for relevant context elsewhere in the book
-    rag_chunks = await rag.search_vector_chunks(db, book_id, selected_text, limit=3)
-    rag_context = "\n---\n".join([c["text"] for c in rag_chunks if c.get("para_hash") != para_hash])
-
+    """Build a prompt from the selected passage only."""
     book_info = await database.get_book(db, book_id)
     book_title = book_info.get("title", "Unknown Book") if book_info else ""
 
@@ -250,14 +70,12 @@ async def create_scene_prompt(db: aiosqlite.Connection, book_id: int,
         "scene": "Focus on environmental atmosphere, landscape/room architecture, lighting, and spatial scene layout.",
         "character": "Focus on a vivid portrait of the character, facial expression, clothing attire, hair, and eye detail.",
         "mood": "Focus on emotional atmosphere, impressionistic color palette, lighting contrast, and texture.",
-        "abstract": "Focus on surreal, symbolic representation, geometric harmony, and artistic visual metaphor."
+        "abstract": "Show the meaning of the word or idiom in a memorable everyday scene without written labels."
     }
 
     user_prompt = (
         f"Mode: {mode.upper()} ({mode_instructions.get(mode, 'scene')})\n\n"
         f"Selected Passage:\n\"{selected_text}\"\n\n"
-        f"Surrounding Chapter Context:\n\"{surrounding_text[:600]}\"\n\n"
-        f"Book Lore & Background Context:\n\"{rag_context[:400]}\"\n\n"
         "Generate ONLY the final image prompt text string for FLUX."
     )
 
@@ -320,6 +138,7 @@ async def visualize_passage(db: aiosqlite.Connection, book_id: int,
             "cached": True,
         }
 
+    check_renderer()
     # Step 1: Synthesize prompt via LLM Art Director
     art_prompt = await create_scene_prompt(db, book_id, selected_text, para_hash, mode)
 
@@ -362,6 +181,7 @@ async def auto_visualize_chapter(db: aiosqlite.Connection, book_id: int,
     if cached and len(cached) > 0:
         return cached
 
+    check_renderer()
     chapter_id = await database.resolve_chapter_id(db, book_id, chapter_num)
     if not chapter_id:
         return []
